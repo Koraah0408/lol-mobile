@@ -128,8 +128,8 @@ class MockLCU extends EventEmitter {
     const action = (actorCellId, type, ally = true) => ({
       id: id++, actorCellId, type, championId: 0, completed: false, isInProgress: false, isAllyAction: ally,
     });
-    const myTeam = [...ALLIES.map((a) => ({ cellId: a.cell, assignedPosition: a.pos, gameName: a.name })),
-      { cellId: ME, assignedPosition: 'middle', gameName: 'Invocador' }]
+    const myTeam = [...ALLIES.map((a) => ({ cellId: a.cell, assignedPosition: a.pos, gameName: a.name, puuid: `ally${a.cell}` })),
+      { cellId: ME, assignedPosition: 'middle', gameName: 'Invocador', puuid: 'mock' }]
       .sort((a, b) => a.cellId - b.cellId)
       .map((p) => ({ ...p, championId: 0, championPickIntent: 0, spell1Id: 4, spell2Id: 14 }));
     const theirTeam = ENEMIES.map((_, i) => ({ cellId: 5 + i, championId: 0, assignedPosition: '' }));
@@ -156,13 +156,19 @@ class MockLCU extends EventEmitter {
     this._beginStep();
   }
 
-  _push() { this._emit('/lol-champ-select/v1/session', JSON.parse(JSON.stringify(this.session))); }
+  _push() {
+    // Igual que el cliente real: el tiempo restante baja aunque haya otras actualizaciones.
+    const s = this.session;
+    if (s && s.timer && this.phaseEnds) s.timer.adjustedTimeLeftInPhase = Math.max(0, this.phaseEnds - Date.now());
+    this._emit('/lol-champ-select/v1/session', JSON.parse(JSON.stringify(s)));
+  }
 
   _beginStep() {
     const s = this.session;
     if (!s) return;
     if (this.step >= s.actions.length) {
       s.timer = { phase: 'FINALIZATION', adjustedTimeLeftInPhase: 8000, totalTimeInPhase: 8000 };
+      this.phaseEnds = Date.now() + 8000;
       this._push();
       this._later(8000, () => this._startGame());
       return;
@@ -172,6 +178,7 @@ class MockLCU extends EventEmitter {
     const mine = group.some((a) => a.actorCellId === ME);
     const time = mine ? 30000 : 4000;
     s.timer = { phase: 'BAN_PICK', adjustedTimeLeftInPhase: time, totalTimeInPhase: time };
+    this.phaseEnds = Date.now() + time;
     this._push();
     // Los demás eligen solos; si se te acaba el tiempo, el simulador fija por ti.
     group.filter((a) => a.actorCellId !== ME).forEach((a) => {
@@ -216,12 +223,22 @@ class MockLCU extends EventEmitter {
   }
 
   _startGame() {
+    const s = this.session;
+    const me = s.myTeam.find((p) => p.cellId === ME);
+    const pos = { top: 'TOP', jungle: 'JUNGLE', middle: 'MIDDLE', bottom: 'BOTTOM', utility: 'UTILITY' };
+    this.game = {
+      gameData: {
+        teamOne: s.myTeam.map((p) => ({ championId: p.championId, puuid: p.puuid, gameName: p.gameName, selectedPosition: pos[p.assignedPosition] })),
+        teamTwo: s.theirTeam.map((p, i) => ({ championId: p.championId, puuid: `enemy${i}`, gameName: `Rival ${i + 1}`, selectedPosition: ['TOP', 'JUNGLE', 'MIDDLE', 'BOTTOM', 'UTILITY'][i] })),
+      },
+    };
+    void me;
     this.session = null;
     this._emit('/lol-champ-select/v1/session', null, 'Delete');
     this._setPhase('GameStart');
     this._later(2000, () => this._setPhase('InProgress'));
-    this._later(15000, () => this._setPhase('EndOfGame'));
-    this._later(19000, () => this._setPhase('Lobby'));
+    this._later(90000, () => this._setPhase('EndOfGame'));
+    this._later(94000, () => { this.game = null; this._setPhase('Lobby'); });
   }
 
   _myAction(id) {
@@ -245,6 +262,13 @@ class MockLCU extends EventEmitter {
     }
     if (route === 'GET /lol-ranked/v1/current-ranked-stats') {
       return res(200, { queueMap: { RANKED_SOLO_5x5: { tier: 'DIAMOND', division: 'II', leaguePoints: 47, wins: 61, losses: 52 } } });
+    }
+    if (route === 'GET /lol-gameflow/v1/session') return this.game ? res(200, this.game) : res(404);
+    if ((m = /^GET \/lol-ranked\/v1\/ranked-stats\/(.+)$/.exec(route))) {
+      const tiers = ['GOLD', 'PLATINUM', 'EMERALD', 'DIAMOND', 'MASTER'];
+      const h = [...m[1]].reduce((a, c) => a + c.charCodeAt(0), 0);
+      const wins = 20 + (h % 60);
+      return res(200, { queueMap: { RANKED_SOLO_5x5: { tier: tiers[h % 5], division: ['I', 'II', 'III', 'IV'][h % 4], leaguePoints: h % 100, wins, losses: 15 + ((h * 7) % 60) } } });
     }
     if (route === 'GET /lol-lobby/v2/lobby') return ['Lobby', 'Matchmaking', 'ReadyCheck'].includes(this.phase) ? res(200, this._lobby()) : res(404);
     if (route === 'PUT /lol-lobby/v2/lobby/members/localMember/position-preferences') {

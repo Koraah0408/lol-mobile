@@ -135,6 +135,7 @@ function simplifySession(s) {
       intent: p.championPickIntent || 0,
       position: POS_FROM_LCU[p.assignedPosition] || null,
       name: p.gameName || '',
+      puuid: p.puuid || null,
       isMe: p.cellId === me,
       picking: busy.has(p.cellId),
       spell1Id: p.spell1Id,
@@ -148,7 +149,10 @@ function simplifySession(s) {
     })),
     bans,
     current: current && { id: current.id, type: current.type, championId: current.championId },
-    pick: pick && { id: pick.id, championId: pick.championId, completed: !!pick.completed },
+    pick: pick && { id: pick.id, championId: pick.championId, completed: !!pick.completed, inProgress: !!pick.isInProgress },
+    ban: (() => { const b = mine.find((a) => a.type === 'ban' && !a.completed); return b ? { id: b.id, championId: b.championId, inProgress: !!b.isInProgress } : null; })(),
+    // Campeones que ya nadie puede elegir (fijados, baneados o mostrados por aliados).
+    taken: actions.filter((a) => a.championId > 0 && (a.completed || (a.type === 'pick' && a.actorCellId !== me && a.isAllyAction))).map((a) => a.championId),
     timer: s.timer ? { phase: s.timer.phase, left: s.timer.adjustedTimeLeftInPhase, total: s.timer.totalTimeInPhase } : null,
     swaps: {
       position: avail(s.positionSwaps),
@@ -183,10 +187,43 @@ async function lock(lcu, championId, type = 'pick') {
   if (!action) throw fail('Todavía no es tu turno', 409);
   const champ = championId || action.championId;
   if (!champ) throw fail('Primero elige un campeón');
-  ok(await lcu.request('PATCH', `/lol-champ-select/v1/session/actions/${action.id}`, { championId: champ }),
-    'No se pudo seleccionar');
+  // Forma que usa el propio cliente: PATCH con completed. Si esa versión no lo acepta, /complete.
+  const r = await lcu.request('PATCH', `/lol-champ-select/v1/session/actions/${action.id}`, { championId: champ, completed: true });
+  if (r.status >= 200 && r.status < 300) {
+    const after = (await myActions(lcu).catch(() => [])).find((a) => a.id === action.id);
+    if (!after) return r.data; // ya no está pendiente: quedó fijado
+  } else {
+    ok(await lcu.request('PATCH', `/lol-champ-select/v1/session/actions/${action.id}`, { championId: champ }),
+      'No se pudo seleccionar');
+  }
   return ok(await lcu.request('POST', `/lol-champ-select/v1/session/actions/${action.id}/complete`),
     'No se pudo fijar');
+}
+
+/** Revisa que una página de runas sea válida antes de mandarla al cliente. */
+function validatePage(page, trees, shardRows) {
+  const p = page || {};
+  const ids = Array.isArray(p.selectedPerkIds) ? p.selectedPerkIds.map(Number) : [];
+  const prim = trees.find((t) => t.id === Number(p.primaryStyleId));
+  const sub = trees.find((t) => t.id === Number(p.subStyleId));
+  if (!prim || !sub || prim.id === sub.id) throw fail('Elige un árbol principal y uno secundario distintos');
+  if (ids.length !== 9) throw fail('La página necesita 4 runas principales, 2 secundarias y 3 fragmentos');
+  for (let i = 0; i < 4; i++) {
+    if (!prim.slots[i].some((r) => r.id === ids[i])) throw fail(`Falta la runa de la fila ${i + 1} del árbol principal`);
+  }
+  const subRows = [ids[4], ids[5]].map((id) => sub.slots.findIndex((s, i) => i > 0 && s.some((r) => r.id === id)));
+  if (subRows.includes(-1) || subRows[0] === subRows[1]) throw fail('Las 2 runas secundarias deben ser de filas distintas');
+  for (let i = 0; i < 3; i++) {
+    if (!shardRows[i].includes(ids[6 + i])) throw fail(`Fragmento ${i + 1} inválido`);
+  }
+  // El cliente espera las secundarias en orden de fila.
+  const secondary = subRows[0] < subRows[1] ? [ids[4], ids[5]] : [ids[5], ids[4]];
+  return {
+    name: String(p.name || '').replace(/[^\p{L}\p{N} '._:+-]/gu, '').trim().slice(0, 30) || 'Mi página',
+    primaryStyleId: prim.id,
+    subStyleId: sub.id,
+    selectedPerkIds: [...ids.slice(0, 4), ...secondary, ...ids.slice(6)],
+  };
 }
 
 async function setSpells(lcu, spell1Id, spell2Id) {
@@ -321,6 +358,6 @@ module.exports = {
   summary, phase, readyCheck, accept, decline, startQueue, stopQueue,
   lobby, mapLobby, setRoles,
   simplifySession, champSelect, hover, lock, setSpells, swap,
-  runePages, applyRunes,
+  runePages, applyRunes, validatePage,
   matches, matchDetail,
 };

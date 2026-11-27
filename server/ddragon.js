@@ -60,14 +60,37 @@ async function spells() {
 
 async function items() {
   const v = await version();
-  return cached(`dd_items_${v}_${LANG}`, 24 * 7 * HOUR, async () => {
+  return cached(`dd_items2_${v}_${LANG}`, 24 * 7 * HOUR, async () => {
     const j = await fetchJson(`${CDN}/cdn/${v}/data/${LANG}/item.json`);
     const out = {};
     for (const [id, it] of Object.entries(j.data)) {
-      out[id] = { name: it.name, img: `${CDN}/cdn/${v}/img/item/${id}.png` };
+      out[id] = {
+        name: it.name,
+        img: `${CDN}/cdn/${v}/img/item/${id}.png`,
+        tags: it.tags || [],
+        gold: (it.gold && it.gold.total) || 0,
+        // Objeto terminado en la Grieta: se compra, no se mejora a otro y no es exclusivo de Ornn.
+        full: !!(it.gold && it.gold.purchasable && !(it.into && it.into.length) && it.maps && it.maps['11']
+          && !it.requiredAlly && (it.gold.total || 0) >= 2200),
+        desc: stripHtml(it.plaintext || ''),
+      };
     }
     return out;
   });
 }
 
-module.exports = { version, champions, runes, spells, items, CDN };
+/** Consejos oficiales de Riot para jugar con y contra un campeón. */
+async function championTips(alias) {
+  const v = await version();
+  if (!/^[A-Za-z0-9]+$/.test(String(alias || ''))) return { ally: [], enemy: [] };
+  return cached(`dd_tips_${v}_${LANG}_${alias}`, 24 * 7 * HOUR, async () => {
+    const j = await fetchJson(`${CDN}/cdn/${v}/data/${LANG}/champion/${alias}.json`);
+    const c = j.data && j.data[alias];
+    return {
+      ally: (c && c.allytips || []).map(stripHtml).filter(Boolean),
+      enemy: (c && c.enemytips || []).map(stripHtml).filter(Boolean),
+    };
+  });
+}
+
+module.exports = { version, champions, runes, spells, items, championTips, CDN };

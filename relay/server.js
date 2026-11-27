@@ -300,4 +300,14 @@ setInterval(() => {
   }
 }, 25000).unref();
 
-server.listen(PORT, () => console.log(`Relay de LoL Mobile escuchando en el puerto ${PORT}`));
+// El plan gratis de Render se duerme tras 15 min sin tráfico de entrada. Este "ping" a la
+// dirección pública (pasa por el proxy de Render, así cuenta como tráfico) lo mantiene despierto.
+// Un solo servicio encendido todo el mes cabe en las 750 h gratis.
+const PUBLIC_URL = (process.env.KEEPALIVE_URL || process.env.RENDER_EXTERNAL_URL || '').replace(/\/+$/, '');
+if (PUBLIC_URL) {
+  setInterval(() => {
+    fetch(`${PUBLIC_URL}/health?keepalive=1`, { signal: AbortSignal.timeout(20000) }).catch(() => {});
+  }, 10 * 60 * 1000).unref();
+}
+
+server.listen(PORT, () => console.log(`Relay de LoL Mobile escuchando en el puerto ${PORT}${PUBLIC_URL ? ` (keep-alive: ${PUBLIC_URL})` : ''}`));

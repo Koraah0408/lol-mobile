@@ -86,9 +86,16 @@ async function recommend(draft) {
   // ---- Candidatos: campeones con suficiente presencia en tu rol ----
   const tier = ranking[role];
   const totalGames = Object.values(tier).reduce((s, [, g]) => s + g, 0) || 1;
-  const candidates = Object.entries(tier)
-    .map(([id, [w, g]]) => ({ id: Number(id), w, g, pickrate: (2 * g) / totalGames }))
-    .filter((c) => c.pickrate >= 0.006 && !unavailable.has(c.id) && byId[c.id]);
+  // Con una champion pool fija solo se consideran esos campeones (aunque casi nadie los juegue en el rol).
+  const pool = Array.isArray(draft.pool) && draft.pool.length ? new Set(draft.pool.map(Number)) : null;
+  const candidates = pool
+    ? [...pool].filter((id) => byId[id] && !unavailable.has(id)).map((id) => {
+      const [w, g] = tier[id] || [0, 0];
+      return { id, w, g, pickrate: (2 * g) / totalGames };
+    })
+    : Object.entries(tier)
+      .map(([id, [w, g]]) => ({ id: Number(id), w, g, pickrate: (2 * g) / totalGames }))
+      .filter((c) => c.pickrate >= 0.006 && !unavailable.has(c.id) && byId[c.id]);
 
   // ---- Datos de enfrentamiento y sinergia (un archivo por rival de línea / aliado) ----
   let oppMap = null;
@@ -166,18 +173,20 @@ async function recommend(draft) {
       if (front === 0 && isFrontline(champ)) { parts.comp += 1; reasons.push({ good: true, text: 'Aporta línea frontal' }); }
     }
 
-    reasons.unshift({ good: base >= 0.5, text: `${pct(c.w / c.g)} de victorias en ${ROLE_LABEL[role]} (${pct(c.pickrate)} de selección)` });
+    reasons.unshift(c.g
+      ? { good: base >= 0.5, text: `${pct(c.w / c.g)} de victorias en ${ROLE_LABEL[role]} (${pct(c.pickrate)} de selección)` }
+      : { good: false, text: `Casi no se juega en ${ROLE_LABEL[role]}` });
 
     const score = parts.base + parts.matchup + parts.synergy + parts.comp;
     return {
       id: c.id, score, parts, reasons, matchup, damage: type,
-      winrate: c.w / c.g, games: c.g, pickrate: c.pickrate,
+      winrate: c.g ? c.w / c.g : null, games: c.g, pickrate: c.pickrate,
       owned: owned ? owned.has(c.id) : null,
     };
   });
 
   scored.sort((a, b) => b.score - a.score);
-  const pool = draft.onlyOwned && owned ? scored.filter((x) => x.owned) : scored;
+  const list = draft.onlyOwned && owned ? scored.filter((x) => x.owned) : scored;
 
   // "Malos picks": entre los populares del rol, los que peor resultan en este draft.
   const popular = scored.slice().sort((a, b) => b.games - a.games).slice(0, 30);
@@ -188,9 +197,9 @@ async function recommend(draft) {
     laneOpponent: laneOpp ? laneOpp.championId : null,
     enemyRoles, allyRoles,
     team: { ad, ap, frontline: front },
-    good: pool.slice(0, 12),
+    good: list.slice(0, 12),
     bad,
   };
 }
 
-module.exports = { recommend, inferRoles };
+module.exports = { recommend, inferRoles, damageType, isFrontline };

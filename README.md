@@ -8,6 +8,14 @@ Controla el cliente de League of Legends desde el celular, desde cualquier red:
 - **Picks recomendados** según tu rol, el rival de línea, la sinergia con tus aliados y el balance AD/AP, y **picks malos** para ese draft.
 - **Todos los campeones** con runas, hechizos, objetos y habilidades por rol, con datos de **Maestro+ (top jugadores)**, Esmeralda+, etc.
 - **Poner runas en el cliente** con un toque o automáticamente al fijar campeón.
+- **Editor de runas**: arma tu propia página por campeón; se pone sola al fijarlo.
+- **Hechizos de invocador**: elige D y F, intercambia o usa los recomendados.
+- **Pick y ban automáticos**: el mejor campeón para el draft (de los que tienes o de tu champion pool
+  por rol) se muestra al empezar y se fija a los N segundos; banea de tu lista o al más fuerte de tu línea.
+- **Rangos y winrates** de tu equipo en la selección y de los 10 jugadores en partida.
+- **Plan de partida**: consejos escritos contra cada rival, línea favorable o difícil, y build de
+  Maestro+ con ajustes contra ese equipo (antiheal, armadura, resistencia mágica, penetración).
+- **Avisos con el celular bloqueado** (APK): notificación con sonido y botón «Aceptar».
 - **Enfrentamientos** e **historial** de partidas.
 
 ## Cómo se usa
@@ -62,7 +70,8 @@ node scripts/build-relay-site.js               # página de descarga + app web e
 1. En [render.com](https://render.com) → **New → Blueprint** → elige este repositorio (usa `render.yaml`).
 2. Copia la dirección que te da (p. ej. `https://lol-mobile-relay.onrender.com`) en `relay.json` y súbelo.
 
-El plan gratis se duerme tras 15 minutos sin uso; el primer intento después tarda alrededor de un minuto.
+El plan gratis se duerme tras 15 minutos sin uso. Para evitarlo el relay se hace "ping" a sí mismo cada
+10 minutos (usa `RENDER_EXTERNAL_URL`) y el programa de PC también lo hace mientras está abierto.
 
 ### Compilar el programa de PC (.exe)
 

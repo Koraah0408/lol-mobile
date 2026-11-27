@@ -14,6 +14,7 @@ const C = require('./client');
 const ugg = require('./ugg');
 const dd = require('./ddragon');
 const { recommend } = require('./recommend');
+const game = require('./game');
 const { DATA_DIR, isSea } = require('./paths');
 const { staticFiles } = require('./assets');
 const { RelayClient } = require('./relay-client');
@@ -35,6 +36,14 @@ const DEFAULTS = {
   rank: ugg.DEFAULT_RANK,
   onlyOwned: false,
   ntfyTopic: '',
+  // Selección automática
+  autoPick: false,
+  pickMode: 'best', // 'best' = el mejor para el draft entre los que tienes; 'pool' = solo tu champion pool
+  pool: { top: [], jungle: [], mid: [], adc: [], support: [] },
+  lockAt: 8, // segundos restantes del turno en los que se fija
+  autoBan: false,
+  banList: [],
+  customRunes: {}, // { champId: página }
   // Vinculación por internet ("relayUrl" fija un servidor propio; si está vacío se busca solo)
   relayUrl: '',
   relayUrlCached: '',
@@ -45,7 +54,9 @@ const DEFAULTS = {
 const SETTING_TYPES = {
   autoAccept: 'boolean', acceptDelay: 'number', autoRunes: 'boolean', autoSpells: 'boolean',
   rank: 'string', onlyOwned: 'boolean', ntfyTopic: 'string',
+  autoPick: 'boolean', pickMode: 'string', pool: 'object', lockAt: 'number', autoBan: 'boolean', banList: 'object',
 };
+const champList = (v, max) => (Array.isArray(v) ? [...new Set(v.map(Number).filter((n) => Number.isInteger(n) && n > 0))].slice(0, max) : null);
 
 function loadConfig() {
   let c = {};
@@ -55,13 +66,15 @@ function loadConfig() {
   if (!c.agentId) c.agentId = crypto.randomBytes(16).toString('base64url');
   if (!c.agentSecret) c.agentSecret = crypto.randomBytes(32).toString('base64url');
   if (!Array.isArray(c.devices)) c.devices = [];
+  c.pool = { ...DEFAULTS.pool, ...(c.pool && typeof c.pool === 'object' ? c.pool : {}) };
+  if (!c.customRunes || typeof c.customRunes !== 'object') c.customRunes = {};
   saveConfig(c);
   return c;
 }
 function saveConfig(c) { fs.writeFileSync(CONFIG_FILE, JSON.stringify(c, null, 2)); }
 
 const config = loadConfig();
-const PRIVATE_KEYS = ['token', 'agentId', 'agentSecret', 'devices', 'relayUrl', 'relayUrlCached'];
+const PRIVATE_KEYS = ['token', 'agentId', 'agentSecret', 'devices', 'relayUrl', 'relayUrlCached', 'customRunes'];
 const publicSettings = () => Object.fromEntries(Object.entries(config).filter(([k]) => !PRIVATE_KEYS.includes(k)));
 
 const validRelay = (u) => typeof u === 'string' && /^https?:\/\/[^\s/]+(\/[^\s]*)?$/i.test(u.trim());
@@ -105,6 +118,7 @@ const mapSearch = (s) => (s && s.searchState && s.searchState !== 'Invalid')
 
 function notice(text, error = false) {
   live.notice = { text, error, at: Date.now() };
+  console.log(`  ${error ? '⚠' : 'ℹ'} ${text}`);
   broadcast();
 }
 
@@ -143,7 +157,9 @@ async function handleEvent({ uri, eventType, data }) {
   const gone = eventType === 'Delete';
   switch (uri) {
     case '/lol-gameflow/v1/gameflow-phase': {
+      const prevPhase = live.phase;
       live.phase = data || 'None';
+      if (live.phase !== prevPhase) resetAuto();
       if (live.phase !== 'ChampSelect') { live.champSelect = null; lastAuto = null; }
       if (live.phase !== 'Matchmaking' && live.phase !== 'ReadyCheck') live.search = null;
       if (['Lobby', 'None', 'EndOfGame'].includes(live.phase)) live.summoner = await C.summary(lcu).catch(() => live.summoner);
@@ -157,10 +173,14 @@ async function handleEvent({ uri, eventType, data }) {
       break;
     case '/lol-champ-select/v1/session':
       live.champSelect = gone ? null : C.simplifySession(data);
+      csAt = Date.now();
+      if (live.champSelect) rememberDraft(live.champSelect);
       onChampSelect().catch(() => {});
+      autoTick().catch(() => {});
       break;
     case '/lol-lobby/v2/lobby':
       live.lobby = gone ? null : C.mapLobby(data);
+      if (live.lobby && live.lobby.first && live.lobby.first !== 'fill') lobbyRole = live.lobby.first;
       break;
     default:
   }
@@ -199,7 +219,8 @@ async function onChampSelect() {
   lastAuto = key;
   if (config.autoRunes) {
     try {
-      const r = await applyBuildRunes(cs.pick.championId, role);
+      const custom = config.customRunes[cs.pick.championId];
+      const r = custom ? await C.applyRunes(lcu, custom) : await applyBuildRunes(cs.pick.championId, role);
       notice(`Runas listas: ${r.name}`);
     } catch (e) {
       notice(e.code === 'NO_SLOT'
@@ -226,6 +247,125 @@ async function applyBuildRunes(championId, role, replacePageId, rank) {
     selectedPerkIds: [...b.runes.primaryPerks, ...b.runes.subPerks, ...b.runes.shards],
   }, replacePageId);
 }
+
+// ---------- Pick y ban automáticos ----------
+// Al empezar tu turno muestra el mejor campeón para el draft (de tu pool o de los que tienes)
+// y lo fija cuando quedan "lockAt" segundos. Si mientras tanto eliges otro desde la app o el
+// cliente, se respeta tu elección.
+
+let csAt = 0;
+let lobbyRole = null;
+let lastDraft = null;
+const auto = { hovered: 0, key: '', choice: 0, busy: false, lockedAction: 0, banHovered: 0, lastErr: '' };
+function resetAuto() { Object.assign(auto, { hovered: 0, key: '', choice: 0, busy: false, lockedAction: 0, banHovered: 0, lastErr: '' }); }
+
+function rememberDraft(cs) {
+  const me = cs.team.find((p) => p.isMe) || {};
+  const myChamp = (cs.pick && cs.pick.championId) || me.championId || me.intent;
+  if (!myChamp) return;
+  lastDraft = {
+    me: { championId: myChamp, role: me.position || lobbyRole || null, puuid: me.puuid, name: me.name },
+    allies: cs.team.filter((p) => !p.isMe && p.championId).map((p) => ({ championId: p.championId, role: p.position, puuid: p.puuid, name: p.name })),
+    enemies: cs.enemies.filter((p) => p.championId).map((p) => ({ championId: p.championId, role: p.position })),
+  };
+}
+
+const csLeft = () => {
+  const t = live.champSelect && live.champSelect.timer;
+  return t ? (t.left - (Date.now() - csAt)) / 1000 : 99;
+};
+
+async function bestPick(cs) {
+  const me = cs.team.find((p) => p.isMe) || {};
+  const role = me.position || lobbyRole || 'mid';
+  const owned = await ownedChampions().catch(() => []);
+  const usePool = config.pickMode === 'pool' && (config.pool[role] || []).length;
+  const r = await recommend({
+    role, rank: config.rank,
+    allies: cs.team.filter((p) => !p.isMe).map((p) => ({ championId: p.championId || p.intent, role: p.position })),
+    enemies: cs.enemies.map((p) => ({ championId: p.championId, role: p.position })),
+    bans: [...cs.bans.map((b) => b.championId), ...(cs.taken || [])],
+    owned, onlyOwned: owned.length > 0,
+    pool: usePool ? config.pool[role] : null,
+  });
+  const choice = r.good.find((x) => !(cs.taken || []).includes(x.id));
+  return choice ? choice.id : 0;
+}
+
+async function autoTick() {
+  const cs = live.champSelect;
+  if (!cs || auto.busy || !lcu.connected) return;
+  auto.busy = true;
+  try {
+    // ---- Baneo ----
+    if (config.autoBan && cs.ban && cs.ban.inProgress) {
+      const blocked = new Set([...cs.bans.map((b) => b.championId), ...(cs.taken || [])]);
+      let target = config.banList.find((id) => !blocked.has(id));
+      if (!target && !config.banList.length) target = await topThreat(cs, blocked);
+      if (target && cs.ban.championId !== target && (!cs.ban.championId || cs.ban.championId === auto.banHovered)) {
+        await C.hover(lcu, target, 'ban');
+        auto.banHovered = target;
+      }
+      // El baneo se confirma en cuanto queda elegido (no hace falta esperar).
+      const chosen = cs.ban.championId || target;
+      if (chosen && auto.lockedAction !== cs.ban.id && csLeft() <= Math.max(config.lockAt, 20)) {
+        auto.lockedAction = cs.ban.id;
+        await C.lock(lcu, chosen, 'ban');
+        notice(`Baneo automático: ${await champLabel(chosen)}`);
+      }
+    }
+
+    // ---- Elección ----
+    if (config.autoPick && cs.pick && !cs.pick.completed) {
+      const key = JSON.stringify([cs.team.map((p) => p.championId || p.intent), cs.enemies.map((p) => p.championId), cs.bans.length, cs.taken]);
+      if (key !== auto.key) {
+        auto.key = key;
+        auto.choice = await bestPick(cs).catch(() => 0);
+      }
+      const current = cs.pick.championId;
+      const userChose = current && current !== auto.hovered;
+      // Mostrar (antes y durante tu turno) mientras no hayas elegido otro tú.
+      if (auto.choice && !userChose && current !== auto.choice) {
+        await C.hover(lcu, auto.choice, 'pick').catch(() => {});
+        auto.hovered = auto.choice;
+      }
+      if (cs.pick.inProgress && auto.lockedAction !== cs.pick.id && csLeft() <= config.lockAt) {
+        const champ = current || auto.choice;
+        if (champ) {
+          auto.lockedAction = cs.pick.id;
+          await C.lock(lcu, champ, 'pick');
+          notice(`Fijado automáticamente: ${await champLabel(champ)}`);
+        }
+      }
+    }
+  } catch (e) {
+    if (auto.lastErr !== e.message) { auto.lastErr = e.message; notice(`Selección automática: ${e.message}`, true); }
+  } finally {
+    auto.busy = false;
+  }
+}
+
+/** Sin lista de baneos: el campeón con más winrate de tu línea (que no sea de tu pool). */
+async function topThreat(cs, blocked) {
+  const me = cs.team.find((p) => p.isMe) || {};
+  const role = me.position || lobbyRole || 'mid';
+  const rk = await ugg.ranking(config.rank);
+  const tier = rk[role] || {};
+  const total = Object.values(tier).reduce((s, [, g]) => s + g, 0) || 1;
+  const mine = new Set(config.pool[role] || []);
+  const list = Object.entries(tier)
+    .map(([id, [w, g]]) => ({ id: Number(id), wr: (w + 250) / (g + 500), pr: (2 * g) / total }))
+    .filter((x) => x.pr >= 0.02 && !blocked.has(x.id) && !mine.has(x.id))
+    .sort((a, b) => b.wr - a.wr);
+  return list[0] ? list[0].id : 0;
+}
+
+async function champLabel(id) {
+  const c = (await dd.champions().catch(() => [])).find((x) => x.id === Number(id));
+  return c ? c.name : `#${id}`;
+}
+
+setInterval(() => { if (live.champSelect && (config.autoPick || config.autoBan)) autoTick().catch(() => {}); }, 1000).unref();
 
 // ---------- Notificación push (opcional, con ntfy.sh) ----------
 
@@ -366,7 +506,10 @@ app.get('/api/meta', h(async () => {
     version,
     patch: patch && patch.replace('_', '.'),
     champions: champions.map((c) => ({ ...c, roles: roles[c.id] || [] })),
-    runes, spells, items,
+    runes, spells,
+    items: Object.fromEntries(Object.entries(items).map(([id, it]) => [id, { name: it.name, img: it.img }])),
+    shardRows: ugg.SHARD_ROWS,
+    shardNames: ugg.STAT_SHARDS,
     ranks: Object.entries(ugg.RANKS).map(([id, r]) => ({ id, label: r.label })),
     roleLabels: ugg.ROLE_LABEL,
     settings: publicSettings(),
@@ -385,6 +528,14 @@ app.put('/api/settings', h(async (req) => {
     if (k === 'rank' && !ugg.RANKS[v]) throw C.fail('Rango inválido');
     if (k === 'acceptDelay' && (v < 0 || v > 8)) throw C.fail('El retraso debe estar entre 0 y 8 segundos');
     if (k === 'ntfyTopic' && v && !/^[\w-]{6,64}$/.test(v)) throw C.fail('El tema de ntfy solo admite letras, números, - y _ (6 a 64)');
+    if (k === 'pickMode' && !['best', 'pool'].includes(v)) throw C.fail('Modo inválido');
+    if (k === 'lockAt' && (v < 3 || v > 25)) throw C.fail('Debe estar entre 3 y 25 segundos');
+    if (k === 'banList') { config.banList = champList(v, 10) || []; continue; }
+    if (k === 'pool') {
+      if (!v || Array.isArray(v)) throw C.fail('Pool inválida');
+      for (const role of ugg.ROLES) config.pool[role] = champList(v[role], 15) || config.pool[role] || [];
+      continue;
+    }
     config[k] = v;
   }
   saveConfig(config);
@@ -438,9 +589,58 @@ app.get('/api/matchup/:id/:vs', h(async (req) => {
 app.get('/api/runes/pages', h(async () => { needClient(); return C.runePages(lcu); }));
 app.post('/api/runes/apply', h(async (req) => {
   needClient();
-  const r = await applyBuildRunes(champId(req.body.championId), req.body.role, req.body.replacePageId, req.body.rank);
+  const r = req.body.page
+    ? await C.applyRunes(lcu, C.validatePage(req.body.page, await dd.runes(), ugg.SHARD_ROWS), req.body.replacePageId)
+    : await applyBuildRunes(champId(req.body.championId), req.body.role, req.body.replacePageId, req.body.rank);
   if (live.champSelect && live.champSelect.pick) lastAuto = `${live.champSelect.pick.championId}:${(live.champSelect.team.find((p) => p.isMe) || {}).position}`;
   return r;
+}));
+
+// Páginas de runas propias por campeón (se usan en vez de las de u.gg al fijar).
+app.get('/api/runes/custom', h(async () => config.customRunes));
+app.put('/api/runes/custom/:id', h(async (req) => {
+  const id = champId(req.params.id);
+  config.customRunes[id] = C.validatePage(req.body, await dd.runes(), ugg.SHARD_ROWS);
+  saveConfig(config);
+  return config.customRunes[id];
+}));
+app.delete('/api/runes/custom/:id', h(async (req) => {
+  delete config.customRunes[champId(req.params.id)];
+  saveConfig(config);
+}));
+
+// Rango y winrate de los jugadores de la selección de campeones.
+app.get('/api/players', h(async () => {
+  needClient();
+  const cs = live.champSelect;
+  if (!cs) return { team: [], enemies: [] };
+  const rk = await ugg.ranking(config.rank);
+  const team = await Promise.all(cs.team.map(async (p) => ({
+    cellId: p.cellId,
+    rank: p.puuid ? await game.playerRank(lcu, p.puuid) : null,
+    champ: game.champWinrate(rk, p.championId || p.intent, p.position),
+  })));
+  const enemies = cs.enemies.map((p) => ({ cellId: p.cellId, champ: game.champWinrate(rk, p.championId, p.position) }));
+  return { team, enemies };
+}));
+
+// Plan para la partida: rangos, winrates, consejos y build contra el equipo rival.
+app.get('/api/game', h(async (req) => {
+  needClient();
+  const rank = ugg.RANKS[req.query.rank] ? req.query.rank : 'master_plus';
+  let teams = null;
+  if (['GameStart', 'InProgress', 'Reconnect'].includes(live.phase)) {
+    const [session, me] = await Promise.all([
+      lcu.get('/lol-gameflow/v1/session'), lcu.get('/lol-summoner/v1/current-summoner'),
+    ]);
+    teams = game.teamsFromGameflow(session, me && me.puuid);
+    if (teams && lastDraft && !teams.me.role) teams.me.role = lastDraft.me.role;
+  }
+  if (!teams && live.champSelect) rememberDraft(live.champSelect);
+  if (!teams) teams = lastDraft;
+  if (!teams) throw C.fail('Todavía no hay partida: aparece cuando eliges campeón', 409);
+  if (!teams.me.role) teams.me.role = lobbyRole || 'mid';
+  return game.gamePlan(lcu, teams, rank);
 }));
 
 app.post('/api/recommend', h(async (req) => {
@@ -508,6 +708,7 @@ function broadcast() {
   if (pending) return;
   pending = setTimeout(() => {
     pending = null;
+    live.autoAccept = !!config.autoAccept;
     const msg = JSON.stringify({ type: 'live', live });
     for (const ws of wss.clients) if (ws.readyState === 1) ws.send(msg);
   }, 80);
@@ -547,6 +748,10 @@ async function startRelay() {
     }
   });
   relay.start();
+  // Mientras el programa esté abierto, mantiene despierto el servidor de enlace gratuito.
+  const ping = () => fetch(`${url.replace(/\/+$/, '')}/health`, { signal: AbortSignal.timeout(60000) }).catch(() => {});
+  ping();
+  setInterval(ping, 9 * 60 * 1000).unref();
 }
 
 function openBrowser(url) {

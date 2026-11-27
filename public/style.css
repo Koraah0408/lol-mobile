@@ -267,3 +267,41 @@ main { max-width: 640px; margin: 0 auto; padding: 14px 16px calc(92px + var(--sa
 @media (min-width: 700px) {
   .tabs { max-width: 640px; margin: 0 auto; border: 1px solid var(--line); border-bottom: 0; border-radius: 16px 16px 0 0; }
 }
+
+/* ---------- v1.1: editor de runas, hechizos, pool, partida ---------- */
+.warn-t { color: var(--warn, #f0b43c); }
+.treebtn { background: var(--panel2); border: 1px solid var(--line); border-radius: 50%; width: 42px; height: 42px; padding: 6px; cursor: pointer; }
+.treebtn img { width: 100%; height: 100%; filter: grayscale(1) brightness(.7); }
+.treebtn.on { border-color: var(--gold); box-shadow: 0 0 0 1px var(--gold) inset; }
+.treebtn.on img { filter: none; }
+.treebtn:disabled { opacity: .25; }
+.shardbtn { flex: 1; min-width: 0; font-size: 11.5px; padding: 7px 4px; border-radius: 8px; border: 1px solid var(--line); background: var(--panel2); color: var(--muted); cursor: pointer; }
+.shardbtn.on { color: var(--bg); background: var(--gold); border-color: var(--gold); font-weight: 700; }
+.spellbtn { display: flex; align-items: center; gap: 6px; flex: 1; min-width: 0; padding: 6px 8px; border-radius: 10px; border: 1px solid var(--line); background: var(--panel2); color: inherit; cursor: pointer; text-align: left; }
+.spellbtn img, .spellbtn .ph { width: 30px; height: 30px; border-radius: 7px; flex: none; display: grid; place-items: center; }
+.spellbtn span.small { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.tile.on img { border-color: var(--gold); box-shadow: 0 0 0 2px var(--gold); }
+.pool { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; }
+.poolc { display: grid; justify-items: center; gap: 3px; width: 58px; background: none; border: 0; padding: 0; cursor: pointer; position: relative; color: var(--muted); }
+.poolc span { font-size: 11px; max-width: 58px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.poolc i { position: absolute; top: -4px; right: 2px; width: 18px; height: 18px; border-radius: 50%; background: var(--bad); color: #fff; font-style: normal; font-size: 11px; line-height: 18px; text-align: center; }
+.poolc .ph { width: 40px; height: 40px; border-radius: 9px; border: 1px dashed #3a4a5c; display: grid; place-items: center; font-size: 20px; }
+.adj { padding: 8px 0; border-top: 1px solid var(--line); }
+.adj:first-of-type { border-top: 0; }
+.adj .items img { width: 30px; height: 30px; }
+.tipd { border-top: 1px solid var(--line); padding: 8px 0; }
+.tipd summary { display: flex; align-items: center; gap: 8px; cursor: pointer; font-weight: 600; list-style: none; }
+.tipd summary::-webkit-details-marker { display: none; }
+.tipd summary::after { content: "›"; margin-left: auto; color: var(--muted); transition: transform .15s; }
+.tipd[open] summary::after { transform: rotate(90deg); }
+.reasons.tips li { font-size: 13px; line-height: 1.45; margin: 6px 0; }
+.teams.stack { grid-template-columns: 1fr; }
+.teams.stack .enemy .slot, .teams.stack > div:last-child .slot { flex-direction: row; text-align: left; }
+.teams.stack > div:last-child h3 { text-align: left !important; }
+.items img[data-act] { cursor: pointer; }
+.tree.ed .rrow { gap: 10px; }
+.tree.ed .rrow img { filter: grayscale(.7) brightness(.85); opacity: .8; }
+.tree.ed .rrow img.on { filter: none; opacity: 1; }
+.shardbtn { border-color: #2c3b4d; }
+.teams > div { min-width: 0; }
+.slot .grow { min-width: 0; }

@@ -29,7 +29,10 @@ const STAT_SHARDS = {
   5002: 'Armadura', 5003: 'Resistencia mágica',
 };
 
-const rankOf = (r) => RANKS[r] ? r : DEFAULT_RANK;
+// Filas de fragmentos que acepta el cliente (ofensiva, flexible, defensa).
+const SHARD_ROWS = [[5008, 5005, 5007], [5008, 5010, 5001], [5011, 5013, 5001]];
+
+const rankOf =(r) => RANKS[r] ? r : DEFAULT_RANK;
 
 function cmpPatch(a, b) {
   const [a1, a2] = a.split('_').map(Number);
@@ -257,6 +260,6 @@ function sumGames(list) {
 }
 
 module.exports = {
-  RANKS, DEFAULT_RANK, ROLES, ROLE_LABEL, STAT_SHARDS,
+  RANKS, DEFAULT_RANK, ROLES, ROLE_LABEL, STAT_SHARDS, SHARD_ROWS,
   patch, ranking, championRoles, overview, build, matchups, duos, counters,
 };

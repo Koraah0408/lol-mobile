@@ -67,6 +67,14 @@ const S = {
   lastPhase: null,
   rcShown: false,
   audio: null,
+  custom: {},
+  runeEd: null,
+  spellPick: null,
+  game: null,
+  gameRank: 'master_plus',
+  players: null, playersKey: '',
+  poolRole: 'mid',
+  bg: null,
 };
 
 // ---------------------------------------------------------------------------
@@ -96,7 +104,7 @@ async function api(path, opts = {}) {
       signal: ctrl.signal,
     });
   } catch {
-    throw Object.assign(new Error('No se pudo conectar con tu PC. ¿Está abierto el programa y el celular en el mismo WiFi?'), { status: 0, code: 'NET' });
+    throw Object.assign(new Error('No se pudo conectar con tu PC. ¿Está abierto LoL Mobile en la PC y tienes internet?'), { status: 0, code: 'NET' });
   } finally {
     clearTimeout(timer);
   }
@@ -332,6 +340,7 @@ function onLive(live) {
     S.champView = null;
     setTab('draft');
   }
+  if (IN_GAME.includes(live.phase) && S.lastPhase && !IN_GAME.includes(S.lastPhase)) { S.game = null; S.forceSim = false; setTab('draft'); }
   if (live.phase !== 'ChampSelect') S.mine = null;
   S.lastPhase = live.phase;
   keepAwake(['Matchmaking', 'ReadyCheck', 'ChampSelect'].includes(live.phase));
@@ -528,8 +537,13 @@ function renderHome() {
       <h3>Automático</h3>
       <label class="switch"><span>Aceptar partida sola<br><span class="small muted">Espera ${st.acceptDelay} s y acepta</span></span>
         <input type="checkbox" data-setting="autoAccept" ${st.autoAccept ? 'checked' : ''}></label>
-      <label class="switch"><span>Poner runas al fijar campeón<br><span class="small muted">Usa las de ${esc(rankLabel(st.rank))}</span></span>
+      <label class="switch"><span>Poner runas al fijar campeón<br><span class="small muted">Tu página propia o las de ${esc(rankLabel(st.rank))}</span></span>
         <input type="checkbox" data-setting="autoRunes" ${st.autoRunes ? 'checked' : ''}></label>
+      <label class="switch"><span>Elegir campeón solo<br><span class="small muted">${st.pickMode === 'pool' ? 'De tu champion pool' : 'El mejor para el draft'} · fija a los ${st.lockAt} s</span></span>
+        <input type="checkbox" data-setting="autoPick" ${st.autoPick ? 'checked' : ''}></label>
+      <label class="switch"><span>Banear solo<br><span class="small muted">${(st.banList || []).length ? (st.banList || []).slice(0, 3).map(champName).map(esc).join(', ') : 'El más fuerte de tu línea'}</span></span>
+        <input type="checkbox" data-setting="autoBan" ${st.autoBan ? 'checked' : ''}></label>
+      <button class="btn sm ghost block mt" data-act="tab" data-tab="settings">Configurar pool y baneos</button>
     </div>`);
 
   const lb = L.lobby;
@@ -555,6 +569,7 @@ const rankLabel = (id) => ((S.meta.ranks.find((r) => r.id === id) || {}).label |
 
 function renderDraft() {
   const cs = S.live.champSelect;
+  if (!cs && IN_GAME.includes(S.live.phase) && !S.forceSim) return renderGame();
   if (cs) {
     mount('draft-live', `<div id="d-turn"></div><div id="d-teams"></div><div id="d-swaps"></div><div id="d-mine"></div><div id="d-rec"></div>`);
     patch('d-turn', turnHtml(cs));
@@ -565,7 +580,7 @@ function renderDraft() {
     mount('draft-manual', `<div id="m-head"></div><div id="m-teams"></div><div id="d-rec"></div>`);
     patch('m-head', `
       <div class="card">
-        <div class="row between"><h3 style="margin:0">Simulador de draft</h3><button class="btn sm ghost" data-act="m-clear">Limpiar</button></div>
+        <div class="row between"><h3 style="margin:0">Simulador de draft</h3><span class="btns">${IN_GAME.includes(S.live.phase) ? '<button class="btn sm" data-act="game-back">Volver a la partida</button>' : ''}<button class="btn sm ghost" data-act="m-clear">Limpiar</button></span></div>
         <p class="small muted">No estás en selección de campeones. Arma un draft para ver qué te conviene; durante una partida real esto se llena solo.</p>
         <div class="small muted">Tu rol</div>
         <div class="roles" style="grid-template-columns:repeat(5,1fr)">${ROLES.map((r) => `<button class="chip ${S.draft.role === r ? 'on' : ''}" data-act="m-role" data-role="${r}">${ROLE_SHORT[r]}</button>`).join('')}</div>
@@ -602,14 +617,34 @@ function turnHtml(cs) {
     ${cs.pick ? `<button class="btn block" style="margin:-4px 0 12px" data-act="cs-choose" data-type="pick">Mostrar campeón</button>` : ''}`;
 }
 
+/** Rango del jugador y winrate de su campeón (se pide aparte para no frenar el draft). */
+function pinfo(cellId, side) {
+  const P = S.players && S.players[side] && S.players[side].find((x) => x.cellId === cellId);
+  if (!P) return '';
+  const html = playerLine(P);
+  return html ? `<div class="small muted ellipsis">${html}</div>` : '';
+}
+
+function ensurePlayers(cs) {
+  const key = JSON.stringify([cs.team.map((p) => [p.cellId, p.championId || p.intent, p.position]), cs.enemies.map((p) => p.championId)]);
+  if (key === S.playersKey) return;
+  S.playersKey = key;
+  clearTimeout(ensurePlayers.t);
+  ensurePlayers.t = setTimeout(() => api('/players').then((d) => {
+    if (S.playersKey === key) { S.players = d; if (S.tab === 'draft') renderDraft(); }
+  }).catch(() => {}), 600);
+}
+
 function teamsHtml(cs) {
+  ensurePlayers(cs);
   const er = (S.rec && S.rec.enemyRoles) || {};
   const ally = cs.team.map((p) => {
     const id = p.championId || p.intent;
     return `<div class="slot ${p.isMe ? 'me' : ''} ${p.picking ? 'picking' : ''}">
       ${id ? champIco(id, p.championId ? '' : 'ghost') : '<div class="ph">?</div>'}
       <div class="grow"><div class="nm ellipsis">${p.isMe ? 'Tú' : esc(p.name || 'Aliado')}</div>
-      <div class="small muted ellipsis">${p.position ? `<span class="role">${ROLE_SHORT[p.position]}</span> ` : ''}${id ? esc(champName(id)) : p.picking ? 'eligiendo…' : ''}</div></div>
+      <div class="small muted ellipsis">${p.position ? `<span class="role">${ROLE_SHORT[p.position]}</span> ` : ''}${id ? esc(champName(id)) : p.picking ? 'eligiendo…' : ''}</div>
+      ${pinfo(p.cellId, 'team')}</div>
     </div>`;
   }).join('');
   const enemy = cs.enemies.map((p) => {
@@ -617,7 +652,7 @@ function teamsHtml(cs) {
     return `<div class="slot ${p.picking ? 'picking' : ''}">
       ${p.championId ? champIco(p.championId) : '<div class="ph">?</div>'}
       <div class="grow"><div class="nm ellipsis">${p.championId ? esc(champName(p.championId)) : p.picking ? 'eligiendo…' : 'Rival'}</div>
-      <div class="small muted">${pos && p.championId ? `<span class="role">${ROLE_SHORT[pos]}</span>` : ''}</div></div>
+      <div class="small muted">${pos && p.championId ? `<span class="role">${ROLE_SHORT[pos]}</span>` : ''}</div>${pinfo(p.cellId, 'enemies')}</div>
     </div>`;
   }).join('');
   const bans = cs.bans.length ? `<div class="small muted mt">Baneos</div><div class="bans">${cs.bans.map((b) => `<img src="${esc(champImg(b.championId))}" alt="${esc(champName(b.championId))}">`).join('')}</div>` : '';
@@ -652,10 +687,11 @@ function mineHtml(cs) {
   const id = (cs.pick && cs.pick.championId) || me.intent;
   if (!id) return '';
   const role = me.position || S.draft.role;
-  const key = `${id}:${role}:${S.meta.settings.rank}`;
+  const mrank = S.mineRank || 'master_plus';
+  const key = `${id}:${role}:${mrank}`;
   if (!S.mine || S.mine.key !== key) {
     S.mine = { key, build: null, err: null };
-    api(`/build/${id}?role=${role}&rank=${S.meta.settings.rank}`)
+    api(`/build/${id}?role=${role}&rank=${mrank}`)
       .then((b) => { if (S.mine && S.mine.key === key) S.mine.build = b; })
       .catch((e) => { if (S.mine && S.mine.key === key) S.mine.err = e.message; })
       .finally(() => { if (S.tab === 'draft') renderDraft(); });
@@ -665,13 +701,22 @@ function mineHtml(cs) {
     : !b ? '<div class="skel"></div>'
       : `<div class="row">
           ${runeMini(b)}
-          <div class="grow small muted">${esc(champName(id))} ${ROLE_LABEL[b.role]} · ${pct(b.winrate)} en ${num(b.games)} partidas</div>
+          <div class="grow small muted">${esc(champName(id))} ${ROLE_LABEL[b.role]} · ${pct(b.winrate)} en ${num(b.games)} partidas
+            <div>${b.runes.primaryPerks.map((x) => (S.perk[x] || {}).name).filter(Boolean).map(esc).join(' · ')}</div></div>
         </div>
+        ${S.custom[id] ? `<div class="small gold-t mt">Tienes una página propia para ${esc(champName(id))}: «${esc(S.custom[id].name.replace(/^LoL Mobile: /, ''))}»</div>` : ''}
         <div class="btns mt">
-          <button class="btn gold" data-act="apply-runes" data-id="${id}" data-role="${b.role}">Poner runas</button>
-          <button class="btn" data-act="apply-spells" data-a="${b.spells[0] || ''}" data-b="${b.spells[1] || ''}" ${b.spells.length === 2 ? '' : 'disabled'}>Poner hechizos ${b.spells.map(spellIco).join('')}</button>
-        </div>`;
-  return `<div class="card"><h3>Tu build ${cs.pick && cs.pick.completed ? '' : '<small>(campeón mostrado)</small>'}</h3>${body}</div>`;
+          ${S.custom[id] ? `<button class="btn gold" data-act="apply-custom" data-id="${id}">Poner mi página</button>` : ''}
+          <button class="btn ${S.custom[id] ? '' : 'gold'}" data-act="apply-runes" data-id="${id}" data-role="${b.role}" data-rank="${b.rank}">Poner runas</button>
+          <button class="btn ghost" data-act="rune-edit" data-id="${id}" data-src="mine">Editar runas</button>
+        </div>
+        <div class="sep"></div>
+        <div class="row between"><span class="small muted">Tus hechizos</span>
+          <button class="btn sm" data-act="apply-spells" data-a="${b.spells[0] || ''}" data-b="${b.spells[1] || ''}" ${b.spells.length === 2 ? '' : 'disabled'}>Recomendados ${b.spells.map(spellIco).join('')}</button></div>
+        <div class="mt">${spellsHtml(me)}</div>`;
+  const rk = ['master_plus', S.meta.settings.rank].filter((v, i, a) => a.indexOf(v) === i);
+  return `<div class="card"><div class="row between wrap"><h3 style="margin:0">Tu build ${cs.pick && cs.pick.completed ? '' : '<small>(campeón mostrado)</small>'}</h3>
+    <div class="chips">${rk.length > 1 ? rk.map((r) => `<button class="chip ${mrank === r ? 'on' : ''}" data-act="mine-rank" data-rank="${r}">${esc(rankLabel(r).replace(' (top jugadores)', ''))}</button>`).join('') : ''}</div></div><div class="mt">${body}</div></div>`;
 }
 
 function runeMini(b) {
@@ -897,6 +942,8 @@ function renderChampDetail() {
       </div>
       <button class="btn gold block mt" data-act="apply-runes" data-id="${v.id}" data-role="${b.role}" data-rank="${v.rank}" ${connected && b.runes.valid ? '' : 'disabled'}>
         ${connected ? 'Poner estas runas en el cliente' : 'Abre LoL en la PC para poner runas'}</button>
+      <button class="btn block mt" data-act="rune-edit" data-id="${v.id}" data-src="champ">${S.custom[v.id] ? 'Editar mi página de runas' : 'Crear mi propia página (a partir de esta)'}</button>
+      ${S.custom[v.id] ? `<div class="small gold-t mt">Al fijar ${esc(c ? c.name : '')} se pondrá tu página «${esc(S.custom[v.id].name.replace(/^LoL Mobile: /, ''))}».</div>` : ''}
     </div>`;
 
   const items = (ids) => ids.filter(Boolean).map((id) => `<img src="${esc(itemImg(id))}" alt="${esc((S.meta.items[id] || {}).name || id)}" title="${esc((S.meta.items[id] || {}).name || '')}" loading="lazy">`).join('');
@@ -956,14 +1003,14 @@ function treeHtml(treeId, selected, isPrimary) {
   </div>`;
 }
 
-async function applyRunesUI(championId, role, rank, replacePageId) {
+async function applyRunesUI(championId, role, rank, replacePageId, page) {
   try {
-    const r = await api('/runes/apply', { method: 'POST', body: { championId: Number(championId), role, rank, replacePageId } });
+    const r = await api('/runes/apply', { method: 'POST', body: { championId: Number(championId), role, rank, replacePageId, page } });
     closeModal();
     toast(`Runas listas en el cliente: ${r.name}${r.replaced && !/^LoL Mobile/.test(r.replaced) ? ` (reemplazó «${r.replaced}»)` : ''}`);
   } catch (e) {
     if (e.code === 'NO_SLOT') {
-      S.pendingRunes = { championId, role, rank };
+      S.pendingRunes = { championId, role, rank, page };
       openModal(`
         <h3 class="gold-t" style="margin:0 0 6px">No hay espacio para otra página</h3>
         <p class="small muted">Elige qué página reemplazar. A partir de ahora la app reutilizará esa misma página y no tocará las demás.</p>
@@ -1084,9 +1131,20 @@ function renderSettings() {
       <label class="switch"><span>Recomendar solo campeones que tengo</span><input type="checkbox" data-setting="onlyOwned" ${st.onlyOwned ? 'checked' : ''}></label>
     </div>
 
+    ${autoPickHtml()}
+
+    ${NATIVE ? `<div class="card">
+      <h3>Avisos con la pantalla apagada</h3>
+      <label class="switch"><span>Avisarme aunque el celular esté bloqueado<br><span class="small muted">Notificación con sonido y botón «Aceptar» al encontrar partida, y aviso cuando te toca elegir</span></span>
+        <input type="checkbox" data-act="bg-toggle" ${bgWanted() ? 'checked' : ''}></label>
+      ${S.bg && S.bg.enabled && S.bg.batteryOptimized ? `<div class="small warn-t mt">Android puede cortar la conexión para ahorrar batería. Quita la optimización para que el aviso llegue siempre.</div>
+        <button class="btn block mt" data-act="bg-battery">Quitar optimización de batería</button>` : ''}
+      ${S.bg && S.bg.enabled && !S.bg.batteryOptimized ? '<div class="small good-t mt">Listo: el aviso llegará con la pantalla apagada.</div>' : ''}
+    </div>` : ''}
+
     <div class="card">
-      <h3>Aviso con la pantalla apagada</h3>
-      <p class="small muted">Con el celular bloqueado la app no puede sonar. Para recibir una notificación instala la app gratuita <b>ntfy</b>, suscríbete a un tema secreto y escríbelo aquí.</p>
+      <h3>${NATIVE ? 'Aviso en otro dispositivo (ntfy)' : 'Aviso con la pantalla apagada'}</h3>
+      <p class="small muted">${NATIVE ? 'Opcional: para recibir el aviso también en otro celular o tablet' : 'Con el navegador cerrado la página no puede sonar. Para recibir una notificación'} instala la app gratuita <b>ntfy</b>, suscríbete a un tema secreto y escríbelo aquí.</p>
       <div class="field"><label for="s-ntfy">Tema de ntfy (inventa uno difícil de adivinar)</label>
         <input id="s-ntfy" class="input" value="${esc(st.ntfyTopic)}" placeholder="p. ej. lol-akine-7f3k9q" autocomplete="off"></div>
       <div class="btns"><button class="btn" data-act="ntfy-save">Guardar</button><button class="btn ghost" data-act="ntfy-test" ${st.ntfyTopic ? '' : 'disabled'}>Probar</button></div>
@@ -1095,7 +1153,7 @@ function renderSettings() {
     <div class="card">
       <h3>Acerca de</h3>
       <div class="small muted">Versión del juego ${esc(S.meta.version)} · ${S.meta.champions.length} campeones${S.meta.mock ? ' · <b class="gold-t">modo simulado</b>' : ''}</div>
-      <div class="small muted mt">Para instalarla: en Chrome toca ⋮ → «Agregar a la pantalla principal».</div>
+      ${NATIVE ? '' : '<div class="small muted mt">Para instalarla: en Chrome toca ⋮ → «Agregar a la pantalla principal».</div>'}
       <button class="btn bad block mt" data-act="forget">Desvincular este celular</button>
     </div>`);
 }
@@ -1110,6 +1168,217 @@ async function saveSetting(key, value) {
     toast(e.message, true);
     render();
   }
+}
+
+// ---------------------------------------------------------------------------
+// Editor de runas (crear tu propia página)
+// ---------------------------------------------------------------------------
+
+const tree = (id) => S.meta.runes.find((t) => t.id === id);
+
+/** Abre el editor. base: página de u.gg o guardada { primary, sub, primaryPerks, subPerks, shards }. */
+function openRuneEditor(champId, base) {
+  const saved = S.custom && S.custom[champId];
+  const src = saved ? {
+    name: saved.name.replace(/^LoL Mobile: /, ''), primary: saved.primaryStyleId, sub: saved.subStyleId,
+    perks: saved.selectedPerkIds.slice(0, 4), sec: saved.selectedPerkIds.slice(4, 6), shards: saved.selectedPerkIds.slice(6, 9),
+  } : base ? {
+    name: `${champName(champId)} propia`, primary: base.primary, sub: base.sub,
+    perks: base.primaryPerks.slice(0, 4), sec: base.subPerks.slice(0, 2), shards: base.shards.slice(0, 3),
+  } : { name: `${champName(champId)} propia`, primary: 8000, sub: 8100, perks: [], sec: [], shards: [] };
+  S.runeEd = { champId: Number(champId), saved: !!saved, ...src };
+  renderRuneEditor();
+}
+
+function renderRuneEditor() {
+  const e = S.runeEd;
+  if (!e) return;
+  const P = tree(e.primary);
+  const Sb = tree(e.sub);
+  const treeChips = (which, cur, disabled) => `<div class="row" style="gap:6px;flex-wrap:wrap">${S.meta.runes.map((t) => `
+    <button class="treebtn ${cur === t.id ? 'on' : ''}" data-act="re-tree" data-which="${which}" data-id="${t.id}" ${t.id === disabled ? 'disabled' : ''}>
+      <img src="${esc(t.icon)}" alt="${esc(t.name)}"></button>`).join('')}</div>`;
+  const rows = (t, from, sel, act) => t ? t.slots.slice(from).map((s, i) => `<div class="rrow ${from === 0 && i === 0 ? 'key' : ''}">${s.map((r) => `
+    <button data-act="${act}" data-row="${i + from}" data-id="${r.id}"><img src="${esc(r.icon)}" class="${sel.includes(r.id) ? 'on' : ''}" alt="${esc(r.name)}"></button>`).join('')}</div>`).join('') : '';
+  const shardRows = S.meta.shardRows.map((row, i) => `<div class="rrow">${row.map((id) => `
+    <button class="shardbtn ${e.shards[i] === id ? 'on' : ''}" data-act="re-shard" data-row="${i}" data-id="${id}">${esc(S.meta.shardNames[id] || id)}</button>`).join('')}</div>`).join('');
+  const complete = e.perks.filter(Boolean).length === 4 && e.sec.length === 2 && e.shards.filter(Boolean).length === 3;
+  const selNames = [...e.perks, ...e.sec].filter(Boolean).map((id) => (S.perk[id] || {}).name).filter(Boolean);
+  openModal(`
+    <div class="row between"><b>Mi página de runas · ${esc(champName(e.champId))}</b><button class="btn sm ghost" data-act="close-modal">✕</button></div>
+    <input id="re-name" class="input mt" maxlength="30" value="${esc(e.name)}" placeholder="Nombre de la página">
+    <div class="small muted mt">Árbol principal</div>${treeChips('primary', e.primary, -1)}
+    <div class="tree ed mt">${rows(P, 0, e.perks, 're-perk')}</div>
+    <div class="small muted">Árbol secundario (elige 2 de filas distintas)</div>${treeChips('sub', e.sub, e.primary)}
+    <div class="tree ed mt">${rows(Sb, 1, e.sec, 're-sec')}</div>
+    <div class="small muted">Fragmentos</div><div class="tree mt">${shardRows}</div>
+    <div class="small muted">${selNames.length ? esc(selNames.join(' · ')) : 'Toca las runas para elegirlas'}</div>
+    <div class="btns mt">
+      <button class="btn gold" data-act="re-save" ${complete ? '' : 'disabled'}>Guardar para ${esc(champName(e.champId))}</button>
+      <button class="btn" data-act="re-apply" ${complete && S.live.connected ? '' : 'disabled'}>Poner en el cliente</button>
+    </div>
+    ${e.saved ? '<button class="btn ghost block mt" data-act="re-delete">Borrar mi página (volver a las de u.gg)</button>' : ''}
+    <div class="small muted mt">La página guardada se pone sola al fijar este campeón (si está activo «Poner runas al fijar campeón»).</div>`);
+}
+
+function runeEdPage() {
+  const e = S.runeEd;
+  const name = ($('#re-name') && $('#re-name').value.trim()) || e.name;
+  return { name, primaryStyleId: e.primary, subStyleId: e.sub, selectedPerkIds: [...e.perks, ...e.sec, ...e.shards] };
+}
+
+// ---------------------------------------------------------------------------
+// Hechizos de invocador
+// ---------------------------------------------------------------------------
+
+function openSpellPicker(slot, cur) {
+  const spells = Object.values(S.meta.spells).sort((a, b) => a.name.localeCompare(b.name, 'es'));
+  S.spellPick = { slot, cur };
+  openModal(`
+    <div class="row between"><b>Hechizo ${slot === 1 ? 'D' : 'F'}</b><button class="btn sm ghost" data-act="close-modal">✕</button></div>
+    <div class="grid mt">${spells.map((s) => `
+      <button class="tile ${[cur.spell1Id, cur.spell2Id].includes(s.id) ? 'on' : ''}" data-act="spell-set" data-id="${s.id}">
+        <img src="${esc(s.img)}" alt=""><span>${esc(s.name)}</span></button>`).join('')}</div>`);
+}
+
+function spellsHtml(me) {
+  const a = me.spell1Id;
+  const b = me.spell2Id;
+  const one = (slot, id) => {
+    const s = S.meta.spells[id];
+    return `<button class="spellbtn" data-act="spell-pick" data-slot="${slot}">${s ? `<img src="${esc(s.img)}" alt="">` : '<span class="ph">?</span>'}<span class="small">${slot === 1 ? 'D' : 'F'}${s ? ' · ' + esc(s.name) : ''}</span></button>`;
+  };
+  return `<div class="row" style="gap:8px">${one(1, a)}${one(2, b)}<button class="btn sm ghost" data-act="spell-swap" title="Intercambiar D y F">⇄</button></div>`;
+}
+
+// ---------------------------------------------------------------------------
+// Partida (plan: rangos, winrates, consejos y build contra este equipo)
+// ---------------------------------------------------------------------------
+
+const IN_GAME = ['GameStart', 'InProgress', 'Reconnect'];
+
+function loadGame(force) {
+  const key = `${S.live.phase}:${S.gameRank}`;
+  if (!force && S.game && S.game.key === key) return;
+  S.game = { key, data: null, err: null };
+  api(`/game?rank=${S.gameRank}`, { timeout: 45000 })
+    .then((d) => { if (S.game && S.game.key === key) S.game.data = d; })
+    .catch((e) => { if (S.game && S.game.key === key) S.game.err = e.message; })
+    .finally(() => { if (S.tab === 'draft') render(); });
+}
+
+function playerLine(p) {
+  const r = p.rank;
+  const rk = r && r.tier ? `${TIERS[r.tier] || r.tier}${['MASTER', 'GRANDMASTER', 'CHALLENGER'].includes(r.tier) ? '' : ' ' + r.division}` : r ? 'Sin rango' : '';
+  const games = r ? r.wins + r.losses : 0;
+  const wr = games ? Math.round((100 * r.wins) / games) : null;
+  const cw = p.champ ? `<span class="${p.champ.winrate >= 0.5 ? 'good-t' : 'bad-t'}">${pct(p.champ.winrate)}</span> con su campeón` : '';
+  return [rk && `<b>${esc(rk)}</b>${wr != null ? ` <span class="${wr >= 50 ? 'good-t' : 'bad-t'}">${wr}%</span> <span class="muted">(${games})</span>` : ''}`, cw].filter(Boolean).join(' · ');
+}
+
+function renderGame() {
+  mount('game', `<div id="g-body"></div>`);
+  loadGame();
+  const g = S.game;
+  if (g.err) { patch('g-body', `<div class="card"><div class="bad-t">${esc(g.err)}</div><button class="btn mt" data-act="game-reload">Reintentar</button></div>`); return; }
+  const d = g.data;
+  if (!d) { patch('g-body', '<div class="card"><div class="skel"></div><div class="skel"></div><div class="skel" style="height:140px"></div></div>'); return; }
+
+  const head = `
+    <div class="card">
+      <div class="row between"><h3 style="margin:0">Tu partida</h3>
+        <div class="chips">${['master_plus', S.meta.settings.rank].filter((v, i, a) => a.indexOf(v) === i).map((r) => `<button class="chip ${S.gameRank === r ? 'on' : ''}" data-act="game-rank" data-rank="${r}">${esc(rankLabel(r).replace(' (top jugadores)', ''))}</button>`).join('')}</div></div>
+      <div class="row mt">${champIco(d.me.championId)}<b>vs</b>${d.laneOpponent ? champIco(d.laneOpponent) : '<div class="ph">?</div>'}
+        <div class="grow"><b>${esc(champName(d.me.championId))}</b> ${d.roleLabel ? `<span class="role">${esc(d.roleLabel)}</span>` : ''}
+          ${d.matchup ? `<div class="small">Ganas el <b class="${d.matchup.winrate >= 0.5 ? 'good-t' : 'bad-t'}">${pct(d.matchup.winrate)}</b> contra ${esc(champName(d.laneOpponent))} <span class="muted">(${num(d.matchup.games)} partidas)</span></div>` : d.laneOpponent ? `<div class="small muted">Pocos datos contra ${esc(champName(d.laneOpponent))}</div>` : ''}
+          ${d.me.champ ? `<div class="small muted">${pct(d.me.champ.winrate)} de victorias de ${esc(champName(d.me.championId))} en general</div>` : ''}</div></div>
+    </div>`;
+
+  const team = (list, title, enemy) => `<div><h3 ${enemy ? 'style="text-align:right"' : ''}>${title}</h3>${list.map((p) => `
+    <div class="slot ${p.me ? 'me' : ''}">${champIco(p.championId)}<div class="grow" style="min-width:0">
+      <div class="nm ellipsis">${esc(p.name || champName(p.championId))}</div>
+      <div class="small muted ellipsis">${p.role ? `<span class="role">${ROLE_SHORT[p.role]}</span> ` : ''}${playerLine(p)}</div></div></div>`).join('')}</div>`;
+  const teams = `<div class="card"><div class="teams stack">${team([{ ...d.me, me: true, name: 'Tú' }, ...d.allies], 'Tu equipo')}${team(d.enemies, 'Rivales', true)}</div>
+    <div class="small muted mt">Rango Solo/Dúo, winrate de la temporada (partidas) y winrate de su campeón según u.gg.</div></div>`;
+
+  const tips = d.tips;
+  const tipList = (arr) => arr.map((t) => `<li class="${t.good ? 'g' : t.bad ? 'b' : ''}">${esc(t.text || t)}</li>`).join('');
+  const tipsHtml = `
+    <div class="card"><h3>Consejos</h3>
+      ${tips.general.length ? `<ul class="reasons tips">${tipList(tips.general)}</ul>` : ''}
+      ${tips.enemies.filter((e) => e.tips.length).map((e) => `
+        <details class="tipd" ${e.championId === d.laneOpponent ? 'open' : ''}><summary>${champIco(e.championId, 'sm')} Contra ${esc(champName(e.championId))}${e.championId === d.laneOpponent ? ' <span class="small gold-t">(tu línea)</span>' : ''}</summary>
+          <ul class="reasons tips">${tipList(e.tips)}</ul></details>`).join('')}
+      ${tips.mine.length ? `<details class="tipd"><summary>${champIco(d.me.championId, 'sm')} Jugando ${esc(champName(d.me.championId))}</summary><ul class="reasons tips">${tipList(tips.mine)}</ul></details>` : ''}
+    </div>`;
+
+  const b = d.build;
+  const items = (ids) => (ids || []).filter(Boolean).map((id) => `<img src="${esc(itemImg(id))}" alt="${esc((S.meta.items[id] || {}).name || id)}" title="${esc((S.meta.items[id] || {}).name || '')}" data-act="item" data-id="${id}">`).join('');
+  const buildHtml = b ? `
+    <div class="card"><h3>Build de ${esc(rankLabel(b.rank).replace(' (top jugadores)', ''))} <small>${pct(b.winrate)} · ${num(b.games)} partidas</small></h3>
+      <div class="row">${runeMini(b)}<div class="grow small muted">${b.runes.primaryPerks.map((id) => (S.perk[id] || {}).name).filter(Boolean).join(' · ')}</div></div>
+      <div class="small muted mt">Inicio</div><div class="items">${items(b.start)}</div>
+      <div class="small muted mt">Objetos clave</div><div class="items">${items(b.core)}</div>
+      ${b.options.length ? `<div class="small muted mt">Después</div>${b.options.map((o, i) => `<div class="items" style="margin-top:4px"><span class="arrow">${i + 4}.º</span>${items(o)}</div>`).join('')}` : ''}
+      ${b.skills.priority ? `<div class="small muted mt">Habilidades · <b class="gold-t">${esc(b.skills.priority.split('').join(' › '))}</b></div>` : ''}
+    </div>` : '';
+  const adjust = d.adjust.length ? `
+    <div class="card"><h3>Contra este equipo</h3>${d.adjust.map((a) => `
+      <div class="adj"><div class="row between"><b>${esc(a.title)}</b><div class="items">${items(a.items)}</div></div><div class="small muted">${esc(a.reason)}</div></div>`).join('')}
+    </div>` : `<div class="card"><h3>Contra este equipo</h3><div class="small muted">Su composición es equilibrada: la build normal funciona bien.</div></div>`;
+
+  patch('g-body', head + adjust + buildHtml + tipsHtml + teams + `<button class="btn ghost block" data-act="game-reload">Actualizar</button>`);
+}
+
+// ---------------------------------------------------------------------------
+// Selección automática (ajustes)
+// ---------------------------------------------------------------------------
+
+function autoPickHtml() {
+  const st = S.meta.settings;
+  const role = S.poolRole;
+  const pool = (st.pool && st.pool[role]) || [];
+  const champs = (ids, act) => ids.map((id) => `<button class="poolc" data-act="${act}" data-id="${id}">${champIco(id, 'sm')}<span>${esc(champName(id))}</span><i>✕</i></button>`).join('');
+  return `
+    <div class="card" id="auto-pick">
+      <h3>Selección automática</h3>
+      <label class="switch"><span>Mostrar y fijar campeón solo<br><span class="small muted">Si eliges otro desde la app o el cliente, se respeta tu elección</span></span>
+        <input type="checkbox" data-setting="autoPick" ${st.autoPick ? 'checked' : ''}></label>
+      <div class="small muted mt">¿Entre cuáles elige?</div>
+      <div class="roles" style="grid-template-columns:1fr 1fr">
+        <button class="chip ${st.pickMode !== 'pool' ? 'on' : ''}" data-act="pick-mode" data-mode="best">El mejor para el draft</button>
+        <button class="chip ${st.pickMode === 'pool' ? 'on' : ''}" data-act="pick-mode" data-mode="pool">Solo mi champion pool</button>
+      </div>
+      <div class="small muted">${st.pickMode === 'pool'
+    ? 'Elige el mejor de tu pool para ese draft (rival, aliados y composición). Si tu pool del rol está vacía, usa todos tus campeones.'
+    : 'Elige el mejor de todos los campeones que tienes según el draft.'}</div>
+      <div class="small muted mt">Champion pool por rol</div>
+      <div class="roles" style="grid-template-columns:repeat(5,1fr)">${ROLES.map((r) => `<button class="chip ${role === r ? 'on' : ''}" data-act="pool-role" data-role="${r}">${ROLE_SHORT[r]}${(st.pool[r] || []).length ? ` ${st.pool[r].length}` : ''}</button>`).join('')}</div>
+      <div class="pool">${champs(pool, 'pool-del')}<button class="poolc add" data-act="pool-add"><span class="ph">+</span><span>Agregar</span></button></div>
+      <div class="field mt"><label>Fijar cuando queden <b id="s-lock-v">${st.lockAt}</b> s del turno</label>
+        <input type="range" min="3" max="25" step="1" value="${st.lockAt}" data-setting-range="lockAt" data-out="s-lock-v"></div>
+      <div class="sep"></div>
+      <label class="switch"><span>Banear solo<br><span class="small muted">El primero de tu lista que siga libre; sin lista, el más fuerte de tu línea</span></span>
+        <input type="checkbox" data-setting="autoBan" ${st.autoBan ? 'checked' : ''}></label>
+      <div class="pool">${champs(st.banList || [], 'ban-del')}<button class="poolc add" data-act="ban-add"><span class="ph">+</span><span>Agregar</span></button></div>
+    </div>`;
+}
+
+// ---------------------------------------------------------------------------
+// Avisos en segundo plano (APK)
+// ---------------------------------------------------------------------------
+
+const bgWanted = () => { try { return localStorage.getItem('lolm_bg') !== 'off'; } catch { return true; } };
+
+async function syncBackgroundAlerts() {
+  const p = plugin('LolAlerts');
+  if (!p || !S.server || !S.token) return;
+  try {
+    if (bgWanted()) await p.start({ server: S.server, token: S.token });
+    else await p.stop();
+    S.bg = await p.status();
+  } catch { S.bg = null; }
+  if (S.tab === 'settings') render();
 }
 
 // ---------------------------------------------------------------------------
@@ -1179,7 +1448,94 @@ const ACTIONS = {
   swap: (d) => run(() => api('/champselect/swap', { method: 'POST', body: { kind: d.kind, id: Number(d.id), op: d.op } })),
   'apply-spells': (d) => run(() => api('/champselect/spells', { method: 'POST', body: { spell1Id: Number(d.a), spell2Id: Number(d.b) } }), 'Hechizos cambiados'),
   'apply-runes': (d) => applyRunesUI(d.id, d.role, d.rank),
-  'replace-page': (d) => { const p = S.pendingRunes; if (p) applyRunesUI(p.championId, p.role, p.rank, d.page); },
+  'replace-page': (d) => { const p = S.pendingRunes; if (p) applyRunesUI(p.championId, p.role, p.rank, d.page, p.page); },
+  'apply-custom': (d) => {
+    const pg = S.custom[d.id];
+    if (pg) applyRunesUI(d.id, null, null, undefined, { ...pg, name: pg.name.replace(/^LoL Mobile: /, '') });
+  },
+  'mine-rank': (d) => { S.mineRank = d.rank; renderDraft(); },
+  'rune-edit': (d) => {
+    const id = Number(d.id);
+    const b = d.src === 'champ' ? S.champView && S.champView.build : S.mine && S.mine.build;
+    openRuneEditor(id, b && b.runes.valid ? b.runes : null);
+  },
+  're-tree': (d) => {
+    const e = S.runeEd;
+    const id = Number(d.id);
+    e.name = ($('#re-name') || {}).value || e.name;
+    if (d.which === 'primary') {
+      if (e.primary !== id) {
+        e.primary = id;
+        e.perks = [];
+        if (e.sub === id) { e.sub = S.meta.runes.find((t) => t.id !== id).id; e.sec = []; }
+      }
+    } else if (e.sub !== id) { e.sub = id; e.sec = []; }
+    renderRuneEditor();
+  },
+  're-perk': (d) => { const e = S.runeEd; e.name = ($('#re-name') || {}).value || e.name; e.perks[Number(d.row)] = Number(d.id); renderRuneEditor(); },
+  're-sec': (d) => {
+    const e = S.runeEd;
+    e.name = ($('#re-name') || {}).value || e.name;
+    const id = Number(d.id);
+    const row = Number(d.row);
+    const rowOf = (x) => tree(e.sub).slots.findIndex((sl) => sl.some((r) => r.id === x));
+    e.sec = e.sec.filter((x) => rowOf(x) !== row);
+    e.sec.push(id);
+    if (e.sec.length > 2) e.sec.shift();
+    renderRuneEditor();
+  },
+  're-shard': (d) => { const e = S.runeEd; e.name = ($('#re-name') || {}).value || e.name; e.shards[Number(d.row)] = Number(d.id); renderRuneEditor(); },
+  're-save': async () => {
+    const e = S.runeEd;
+    const r = await run(() => api(`/runes/custom/${e.champId}`, { method: 'PUT', body: runeEdPage() }), 'Página guardada');
+    if (r) { S.custom[e.champId] = r; closeModal(); render(); }
+  },
+  're-apply': () => { const e = S.runeEd; applyRunesUI(e.champId, null, null, undefined, runeEdPage()); },
+  're-delete': async () => {
+    const e = S.runeEd;
+    if (await run(() => api(`/runes/custom/${e.champId}`, { method: 'DELETE' }), 'Página borrada')) { delete S.custom[e.champId]; closeModal(); render(); }
+  },
+  'spell-pick': (d) => {
+    const me = S.live.champSelect && S.live.champSelect.team.find((p) => p.isMe);
+    if (me) openSpellPicker(Number(d.slot), { spell1Id: me.spell1Id, spell2Id: me.spell2Id });
+  },
+  'spell-set': (d) => {
+    const p = S.spellPick;
+    if (!p) return;
+    const id = Number(d.id);
+    let a = p.cur.spell1Id;
+    let b = p.cur.spell2Id;
+    if (p.slot === 1) { if (id === b) b = a; a = id; } else { if (id === a) a = b; b = id; }
+    closeModal();
+    run(() => api('/champselect/spells', { method: 'POST', body: { spell1Id: a, spell2Id: b } }), 'Hechizos cambiados');
+  },
+  'spell-swap': () => {
+    const me = S.live.champSelect && S.live.champSelect.team.find((p) => p.isMe);
+    if (me) run(() => api('/champselect/spells', { method: 'POST', body: { spell1Id: me.spell2Id, spell2Id: me.spell1Id } }), 'D y F intercambiados');
+  },
+  item: (d) => { const it = S.meta.items[d.id]; if (it) toast(it.name); },
+  'game-reload': () => { S.game = null; render(); },
+  'game-rank': (d) => { S.gameRank = d.rank; S.game = null; render(); },
+  'game-back': () => { S.forceSim = false; render(); },
+  'game-sim': () => { S.forceSim = true; render(); },
+  'pick-mode': (d) => saveSetting('pickMode', d.mode),
+  'pool-role': (d) => { S.poolRole = d.role; render(); },
+  'pool-add': () => {
+    const role = S.poolRole;
+    const cur = S.meta.settings.pool[role] || [];
+    openPicker({ title: `Pool de ${ROLE_LABEL[role]}`, role, exclude: cur, onPick: (id) => { if (id) saveSetting('pool', { [role]: [...cur, id] }); } });
+  },
+  'pool-del': (d) => { const role = S.poolRole; saveSetting('pool', { [role]: (S.meta.settings.pool[role] || []).filter((x) => x !== Number(d.id)) }); },
+  'ban-add': () => {
+    const cur = S.meta.settings.banList || [];
+    openPicker({ title: 'Agregar a mis baneos', exclude: cur, onPick: (id) => { if (id) saveSetting('banList', [...cur, id]); } });
+  },
+  'ban-del': (d) => saveSetting('banList', (S.meta.settings.banList || []).filter((x) => x !== Number(d.id))),
+  'bg-toggle': () => { store('lolm_bg', bgWanted() ? 'off' : 'on'); syncBackgroundAlerts(); },
+  'bg-battery': () => {
+    const p = plugin('LolAlerts');
+    if (p) p.openBatterySettings().then(() => setTimeout(syncBackgroundAlerts, 4000)).catch(() => {});
+  },
 
   'm-role': (d) => {
     S.draft.role = d.role;
@@ -1228,7 +1584,8 @@ const ACTIONS = {
   'ntfy-save': () => saveSetting('ntfyTopic', $('#s-ntfy').value.trim()).then(() => toast('Guardado')),
   'ntfy-test': () => run(() => api('/notify/test', { method: 'POST' }), 'Notificación enviada'),
   forget: () => {
-    if (!confirm('¿Desvincular este celular? Tendrás que volver a abrir el enlace de la PC.')) return;
+    if (!confirm('¿Desvincular este celular? Tendrás que escribir otra vez el código de la PC.')) return;
+    const bgp = plugin('LolAlerts'); if (bgp) bgp.stop().catch(() => {});
     store('lolm_token', null);
     store('lolm_server', null);
     S.token = null;
@@ -1255,6 +1612,7 @@ document.addEventListener('click', (e) => {
   }
   if (e.target.id === 'modal') return closeModal();
   const el = e.target.closest('[data-act]');
+  if (el && el.type === 'checkbox' && e.target !== el) return; // el clic en la etiqueta llega dos veces
   if (!el || el.disabled) return;
   const fn = ACTIONS[el.dataset.act];
   if (fn) fn(el.dataset, el);
@@ -1271,7 +1629,7 @@ document.addEventListener('input', (e) => {
   const t = e.target;
   if (t.id === 'q') { S.champFilter.q = t.value; patch('c-grid', champGrid(S.champFilter, 'champ-open')); }
   else if (t.id === 'pq' && S.picker) { S.picker.q = t.value; $('#p-grid').innerHTML = champGrid(S.picker, 'pick', S.picker.exclude); }
-  else if (t.dataset.settingRange) { const v = $('#s-delay-v'); if (v) v.textContent = t.value; }
+  else if (t.dataset.settingRange) { const v = $('#' + (t.dataset.out || 's-delay-v')); if (v) v.textContent = t.value; }
 });
 
 window.addEventListener('hashchange', () => {
@@ -1334,5 +1692,7 @@ async function initNative() {
   S.tab = ['home', 'draft', 'champs', 'matches', 'settings'].includes(tab) ? tab : 'home';
   setTab(S.tab);
   connectWs();
+  api('/runes/custom').then((c) => { S.custom = c || {}; render(); }).catch(() => {});
+  syncBackgroundAlerts();
   if (!NATIVE && 'serviceWorker' in navigator && window.isSecureContext) navigator.serviceWorker.register('sw.js').catch(() => {});
 })();
