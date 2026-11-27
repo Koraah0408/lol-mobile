@@ -1,0 +1,17 @@
+{
+  "appId": "com.akine.lolmobile",
+  "appName": "LoL Mobile",
+  "webDir": "public",
+  "server": {
+    "androidScheme": "http",
+    "cleartext": true
+  },
+  "android": {
+    "allowMixedContent": true
+  },
+  "plugins": {
+    "LocalNotifications": {
+      "iconColor": "#C8AA6E"
+    }
+  }
+}

@@ -1,0 +1,7 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">LoL Mobile</string>
+    <string name="title_activity_main">LoL Mobile</string>
+    <string name="package_name">com.akine.lolmobile</string>
+    <string name="custom_url_scheme">com.akine.lolmobile</string>
+</resources>

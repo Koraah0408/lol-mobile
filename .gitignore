@@ -1,0 +1,12 @@
+node_modules/
+cache/
+config.json
+
+android/app/build/
+android/.gradle/
+android/local.properties
+*.apk
+vincular-app.png
+relay/public/
+relay/node_modules/
+dist/

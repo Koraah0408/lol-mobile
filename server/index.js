@@ -1,0 +1,585 @@
+'use strict';
+// Servidor que corre en tu PC: habla con el cliente de LoL y sirve la app para el celular.
+const path = require('path');
+const fs = require('fs');
+const os = require('os');
+const http = require('http');
+const crypto = require('crypto');
+const express = require('express');
+const { WebSocketServer } = require('ws');
+const qrcode = require('qrcode-terminal');
+
+const { LCU } = require('./lcu');
+const C = require('./client');
+const ugg = require('./ugg');
+const dd = require('./ddragon');
+const { recommend } = require('./recommend');
+const { DATA_DIR, isSea } = require('./paths');
+const { staticFiles } = require('./assets');
+const { RelayClient } = require('./relay-client');
+const DEFAULTS_FILE = require('./defaults');
+
+const MOCK = process.argv.includes('--mock');
+const NO_OPEN = process.argv.includes('--no-open') || !!process.env.LOLM_NO_OPEN;
+const PORT = Number(process.env.PORT) || 3737;
+const CONFIG_FILE = path.join(DATA_DIR, 'config.json');
+
+// ---------- Configuración ----------
+
+const DEFAULTS = {
+  token: null,
+  autoAccept: false,
+  acceptDelay: 2,
+  autoRunes: true,
+  autoSpells: false,
+  rank: ugg.DEFAULT_RANK,
+  onlyOwned: false,
+  ntfyTopic: '',
+  // Vinculación por internet ("relayUrl" fija un servidor propio; si está vacío se busca solo)
+  relayUrl: '',
+  relayUrlCached: '',
+  agentId: null,
+  agentSecret: null,
+  devices: [],
+};
+const SETTING_TYPES = {
+  autoAccept: 'boolean', acceptDelay: 'number', autoRunes: 'boolean', autoSpells: 'boolean',
+  rank: 'string', onlyOwned: 'boolean', ntfyTopic: 'string',
+};
+
+function loadConfig() {
+  let c = {};
+  try { c = JSON.parse(fs.readFileSync(CONFIG_FILE, 'utf8')); } catch { /* primera vez */ }
+  c = { ...DEFAULTS, ...c };
+  if (!c.token) c.token = crypto.randomBytes(12).toString('base64url');
+  if (!c.agentId) c.agentId = crypto.randomBytes(16).toString('base64url');
+  if (!c.agentSecret) c.agentSecret = crypto.randomBytes(32).toString('base64url');
+  if (!Array.isArray(c.devices)) c.devices = [];
+  saveConfig(c);
+  return c;
+}
+function saveConfig(c) { fs.writeFileSync(CONFIG_FILE, JSON.stringify(c, null, 2)); }
+
+const config = loadConfig();
+const PRIVATE_KEYS = ['token', 'agentId', 'agentSecret', 'devices', 'relayUrl', 'relayUrlCached'];
+const publicSettings = () => Object.fromEntries(Object.entries(config).filter(([k]) => !PRIVATE_KEYS.includes(k)));
+
+const validRelay = (u) => typeof u === 'string' && /^https?:\/\/[^\s/]+(\/[^\s]*)?$/i.test(u.trim());
+
+/** Dirección del servidor de enlace: manual > relay.json del repositorio > última conocida > grabada. */
+async function resolveRelayUrl() {
+  const manual = (process.env.LOLM_RELAY || config.relayUrl || '').trim();
+  if (manual) return manual;
+  if (DEFAULTS_FILE.DISCOVERY_URL) {
+    try {
+      const r = await fetch(DEFAULTS_FILE.DISCOVERY_URL, { signal: AbortSignal.timeout(8000), cache: 'no-store' });
+      const j = r.ok ? await r.json() : null;
+      if (j && validRelay(j.url)) {
+        if (config.relayUrlCached !== j.url) { config.relayUrlCached = j.url.trim(); saveConfig(config); }
+        return j.url.trim();
+      }
+    } catch { /* sin internet o archivo no disponible */ }
+  }
+  return config.relayUrlCached || DEFAULTS_FILE.RELAY_URL || '';
+}
+
+// ---------- Cliente de LoL ----------
+
+const lcu = MOCK ? new (require('./mock').MockLCU)() : new LCU();
+
+const live = {
+  connected: false,
+  mock: MOCK,
+  phase: 'None',
+  summoner: null,
+  lobby: null,
+  search: null,
+  readyCheck: null,
+  champSelect: null,
+  notice: null,
+};
+
+const mapSearch = (s) => (s && s.searchState && s.searchState !== 'Invalid')
+  ? { state: s.searchState, time: s.timeInQueue, estimated: s.estimatedQueueTime }
+  : null;
+
+function notice(text, error = false) {
+  live.notice = { text, error, at: Date.now() };
+  broadcast();
+}
+
+async function refreshAll() {
+  const safe = (p) => p.catch(() => null);
+  const [summary, phase, rc, cs, lobby, search] = await Promise.all([
+    safe(C.summary(lcu)), safe(C.phase(lcu)), safe(lcu.get('/lol-matchmaking/v1/ready-check')),
+    safe(C.champSelect(lcu)), safe(C.lobby(lcu)), safe(lcu.get('/lol-matchmaking/v1/search')),
+  ]);
+  live.summoner = summary;
+  live.phase = phase || 'None';
+  live.champSelect = cs;
+  live.lobby = lobby;
+  live.search = mapSearch(search);
+  onReadyCheck(rc);
+}
+
+lcu.on('connect', async () => {
+  live.connected = true;
+  console.log('✔ Conectado al cliente de LoL');
+  await refreshAll();
+  broadcast();
+});
+
+lcu.on('disconnect', () => {
+  console.log('✖ Cliente de LoL desconectado (esperando a que lo abras)');
+  Object.assign(live, { connected: false, phase: 'None', lobby: null, search: null, readyCheck: null, champSelect: null });
+  broadcast();
+});
+
+lcu.on('event', (ev) => {
+  handleEvent(ev).catch((e) => console.error('Error con evento', ev.uri, e.message)).finally(broadcast);
+});
+
+async function handleEvent({ uri, eventType, data }) {
+  const gone = eventType === 'Delete';
+  switch (uri) {
+    case '/lol-gameflow/v1/gameflow-phase': {
+      live.phase = data || 'None';
+      if (live.phase !== 'ChampSelect') { live.champSelect = null; lastAuto = null; }
+      if (live.phase !== 'Matchmaking' && live.phase !== 'ReadyCheck') live.search = null;
+      if (['Lobby', 'None', 'EndOfGame'].includes(live.phase)) live.summoner = await C.summary(lcu).catch(() => live.summoner);
+      break;
+    }
+    case '/lol-matchmaking/v1/ready-check':
+      onReadyCheck(gone ? null : data);
+      break;
+    case '/lol-matchmaking/v1/search':
+      live.search = gone ? null : mapSearch(data);
+      break;
+    case '/lol-champ-select/v1/session':
+      live.champSelect = gone ? null : C.simplifySession(data);
+      onChampSelect().catch(() => {});
+      break;
+    case '/lol-lobby/v2/lobby':
+      live.lobby = gone ? null : C.mapLobby(data);
+      break;
+    default:
+  }
+}
+
+// ---------- Aceptar partida ----------
+
+let readyKey = null;
+function onReadyCheck(rc) {
+  const active = !!(rc && rc.state === 'InProgress');
+  live.readyCheck = active ? { response: rc.playerResponse, timer: rc.timer, at: Date.now() } : null;
+  if (!active) { readyKey = null; return; }
+  if (readyKey) return; // esta partida ya se procesó
+  const key = readyKey = Date.now();
+  console.log('⚔ ¡Partida encontrada!');
+  pushPhone('¡Partida encontrada!', config.autoAccept ? 'Se aceptará sola en unos segundos.' : 'Abre la app para aceptarla.');
+  if (config.autoAccept && rc.playerResponse === 'None') {
+    setTimeout(() => {
+      if (readyKey === key && live.readyCheck && live.readyCheck.response === 'None') {
+        C.accept(lcu).then(() => notice('Partida aceptada automáticamente')).catch(() => {});
+      }
+    }, Math.max(0, Number(config.acceptDelay) || 0) * 1000);
+  }
+}
+
+// ---------- Runas automáticas al fijar campeón ----------
+
+let lastAuto = null;
+async function onChampSelect() {
+  const cs = live.champSelect;
+  if (!cs || !cs.pick || !cs.pick.completed || !cs.pick.championId) return;
+  const me = cs.team.find((p) => p.isMe);
+  const role = me && me.position;
+  const key = `${cs.pick.championId}:${role}`;
+  if (lastAuto === key) return;
+  lastAuto = key;
+  if (config.autoRunes) {
+    try {
+      const r = await applyBuildRunes(cs.pick.championId, role);
+      notice(`Runas listas: ${r.name}`);
+    } catch (e) {
+      notice(e.code === 'NO_SLOT'
+        ? 'No hay espacio para otra página de runas: abre tu campeón en la app y elige cuál reemplazar'
+        : `No se pudieron poner las runas: ${e.message}`, true);
+    }
+  }
+  if (config.autoSpells) {
+    try {
+      const b = await ugg.build(cs.pick.championId, role, config.rank);
+      if (b.spells && b.spells.length === 2) await C.setSpells(lcu, b.spells[0], b.spells[1]);
+    } catch { /* los hechizos son opcionales */ }
+  }
+}
+
+async function applyBuildRunes(championId, role, replacePageId, rank) {
+  const [b, champs] = await Promise.all([ugg.build(championId, role, rank || config.rank), dd.champions()]);
+  if (!b.runes.valid) throw C.fail('u.gg no tiene una página de runas completa para este campeón');
+  const champ = champs.find((c) => c.id === Number(championId));
+  return C.applyRunes(lcu, {
+    name: `${champ ? champ.name : championId} ${ugg.ROLE_LABEL[b.role]}`,
+    primaryStyleId: b.runes.primary,
+    subStyleId: b.runes.sub,
+    selectedPerkIds: [...b.runes.primaryPerks, ...b.runes.subPerks, ...b.runes.shards],
+  }, replacePageId);
+}
+
+// ---------- Notificación push (opcional, con ntfy.sh) ----------
+
+async function pushPhone(title, message) {
+  if (!config.ntfyTopic) return false;
+  try {
+    const r = await fetch('https://ntfy.sh/', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        topic: config.ntfyTopic, title, message, priority: 5, tags: ['crossed_swords'],
+        click: `${lanUrls()[0] || `http://localhost:${PORT}`}/#home`,
+      }),
+    });
+    return r.ok;
+  } catch { return false; }
+}
+
+// ---------- Campeones que tienes ----------
+
+let ownedCache = { at: 0, ids: [] };
+async function ownedChampions() {
+  if (!lcu.connected) return [];
+  if (Date.now() - ownedCache.at < 5 * 60 * 1000 && ownedCache.ids.length) return ownedCache.ids;
+  const s = live.summoner || await C.summary(lcu).catch(() => null);
+  if (!s) return [];
+  const list = await lcu.get(`/lol-champions/v1/inventories/${s.summonerId}/champions-minimal`).catch(() => null);
+  const ids = (list || []).filter((c) => c.id > 0 && ((c.ownership && c.ownership.owned) || c.freeToPlay)).map((c) => c.id);
+  ownedCache = { at: Date.now(), ids };
+  return ids;
+}
+
+// ---------- HTTP ----------
+
+const app = express();
+app.disable('x-powered-by');
+app.use(express.json({ limit: '100kb' }));
+app.use(staticFiles);
+
+function eqSecret(t, secret) {
+  const a = Buffer.from(String(t || ''));
+  const b = Buffer.from(String(secret || ''));
+  return b.length > 0 && a.length === b.length && crypto.timingSafeEqual(a, b);
+}
+
+/** Token de la red local o de alguno de los celulares vinculados por código. */
+function sameToken(t) {
+  if (eqSecret(t, config.token)) return true;
+  return config.devices.some((d) => eqSecret(t, d.token));
+}
+
+// ---------- Página local de la PC (código de vinculación) ----------
+// Solo responde a la propia PC: ni la red local ni el túnel del servidor de enlace
+// (que solo reenvía /api/...) pueden llegar aquí.
+function localOnly(req, res, next) {
+  const ip = req.socket.remoteAddress || '';
+  const host = String(req.headers.host || '').replace(/:\d+$/, '');
+  const loopback = ip === '127.0.0.1' || ip === '::1' || ip === '::ffff:127.0.0.1';
+  if (loopback && (host === 'localhost' || host === '127.0.0.1')) return next();
+  res.status(403).json({ error: 'Solo disponible en la PC' });
+}
+
+app.get('/local/status', localOnly, (req, res) => {
+  res.json({
+    lol: { connected: live.connected, phase: live.phase, summoner: live.summoner && `${live.summoner.name}#${live.summoner.tag}` },
+    relay: relay ? relay.status() : { url: '', connected: false, error: 'Vinculación por internet desactivada', code: null },
+    lan: lanUrls().map((u) => `${u}/#t=${config.token}`),
+    devices: config.devices.map((d, i) => ({ i, name: d.name, created: d.created })),
+    pc: os.hostname(),
+    mock: MOCK,
+  });
+});
+
+app.post('/local/code', localOnly, (req, res) => {
+  if (relay) relay.requestCode();
+  res.json({ ok: true });
+});
+
+app.delete('/local/devices/:i', localOnly, (req, res) => {
+  const i = Number(req.params.i);
+  const dev = config.devices[i];
+  if (!dev) return res.status(404).json({ error: 'No existe' });
+  config.devices.splice(i, 1);
+  saveConfig(config);
+  for (const ws of wss.clients) if (ws.token === dev.token) ws.close(4003, 'Desvinculado desde la PC');
+  res.json({ ok: true });
+});
+
+function pairDevice(name) {
+  const dev = {
+    name: String(name || 'Celular').replace(/[^\p{L}\p{N} ._-]/gu, '').slice(0, 40) || 'Celular',
+    token: crypto.randomBytes(24).toString('base64url'),
+    created: Date.now(),
+  };
+  config.devices.push(dev);
+  if (config.devices.length > 10) config.devices.shift();
+  saveConfig(config);
+  console.log(`📱 Celular vinculado: ${dev.name}`);
+  return { token: dev.token, pc: os.hostname() };
+}
+
+// La app de Android carga su interfaz desde el propio celular (http://localhost),
+// así que necesita CORS. Todo sigue protegido por el código de acceso.
+app.use('/api', (req, res, next) => {
+  res.set('Access-Control-Allow-Origin', '*');
+  res.set('Access-Control-Allow-Headers', 'X-Token, Content-Type');
+  res.set('Access-Control-Allow-Methods', 'GET, POST, PUT, DELETE, OPTIONS');
+  if (req.method === 'OPTIONS') return res.sendStatus(204);
+  next();
+});
+
+app.use('/api', (req, res, next) => {
+  if (sameToken(req.get('x-token'))) return next();
+  res.status(401).json({ error: 'Código de acceso inválido. Abre otra vez el enlace que muestra la PC.', code: 'AUTH' });
+});
+
+const h = (fn) => (req, res) => {
+  Promise.resolve().then(() => fn(req, res))
+    .then((d) => res.json(d === undefined ? { ok: true } : d))
+    .catch((e) => {
+      if (!e.status) console.error(e);
+      res.status(e.status || 500).json({ error: e.message, code: e.code, pages: e.pages });
+    });
+};
+const needClient = () => { if (!lcu.connected) throw C.fail('El cliente de LoL no está abierto en la PC', 503); };
+const champId = (v) => {
+  const n = Number(v);
+  if (!Number.isInteger(n) || n <= 0) throw C.fail('Campeón inválido');
+  return n;
+};
+
+app.get('/api/meta', h(async () => {
+  const [version, champions, runes, spells, items, patch, roles] = await Promise.all([
+    dd.version(), dd.champions(), dd.runes(), dd.spells(), dd.items(),
+    ugg.patch().catch(() => null), ugg.championRoles(config.rank).catch(() => ({})),
+  ]);
+  return {
+    version,
+    patch: patch && patch.replace('_', '.'),
+    champions: champions.map((c) => ({ ...c, roles: roles[c.id] || [] })),
+    runes, spells, items,
+    ranks: Object.entries(ugg.RANKS).map(([id, r]) => ({ id, label: r.label })),
+    roleLabels: ugg.ROLE_LABEL,
+    settings: publicSettings(),
+    mock: MOCK,
+  };
+}));
+
+app.get('/api/live', h(async () => live));
+
+app.get('/api/settings', h(async () => publicSettings()));
+app.put('/api/settings', h(async (req) => {
+  for (const [k, type] of Object.entries(SETTING_TYPES)) {
+    if (!(k in req.body)) continue;
+    const v = req.body[k];
+    if (typeof v !== type) throw C.fail(`Valor inválido para ${k}`);
+    if (k === 'rank' && !ugg.RANKS[v]) throw C.fail('Rango inválido');
+    if (k === 'acceptDelay' && (v < 0 || v > 8)) throw C.fail('El retraso debe estar entre 0 y 8 segundos');
+    if (k === 'ntfyTopic' && v && !/^[\w-]{6,64}$/.test(v)) throw C.fail('El tema de ntfy solo admite letras, números, - y _ (6 a 64)');
+    config[k] = v;
+  }
+  saveConfig(config);
+  return publicSettings();
+}));
+
+app.post('/api/accept', h(async () => { needClient(); await C.accept(lcu); }));
+app.post('/api/decline', h(async () => { needClient(); await C.decline(lcu); }));
+app.post('/api/queue/start', h(async () => { needClient(); await C.startQueue(lcu); }));
+app.post('/api/queue/stop', h(async () => { needClient(); await C.stopQueue(lcu); }));
+app.put('/api/lobby/roles', h(async (req) => {
+  needClient();
+  await C.setRoles(lcu, req.body.first, req.body.second);
+  live.lobby = await C.lobby(lcu).catch(() => live.lobby);
+  broadcast();
+  return live.lobby;
+}));
+
+app.post('/api/champselect/hover', h(async (req) => {
+  needClient(); await C.hover(lcu, champId(req.body.championId), req.body.type === 'ban' ? 'ban' : 'pick');
+}));
+app.post('/api/champselect/lock', h(async (req) => {
+  needClient();
+  await C.lock(lcu, req.body.championId ? champId(req.body.championId) : 0, req.body.type === 'ban' ? 'ban' : 'pick');
+}));
+app.post('/api/champselect/spells', h(async (req) => {
+  needClient(); await C.setSpells(lcu, Number(req.body.spell1Id), Number(req.body.spell2Id));
+}));
+app.post('/api/champselect/swap', h(async (req) => {
+  needClient(); await C.swap(lcu, req.body.kind, req.body.id, req.body.op);
+}));
+
+app.get('/api/owned', h(async () => ownedChampions()));
+
+app.get('/api/build/:id', h(async (req) => ugg.build(champId(req.params.id), req.query.role, req.query.rank || config.rank)));
+app.get('/api/counters/:id', h(async (req) => ugg.counters(champId(req.params.id), req.query.role, req.query.rank || config.rank)));
+app.get('/api/matchup/:id/:vs', h(async (req) => {
+  const id = champId(req.params.id);
+  const vs = champId(req.params.vs);
+  const rank = req.query.rank || config.rank;
+  const mu = await ugg.matchups(id, rank);
+  const roles = req.query.role && mu[req.query.role] ? [req.query.role] : Object.keys(mu);
+  let best = null;
+  for (const role of roles) {
+    const e = (mu[role] || []).find((x) => x[0] === vs);
+    if (e && (!best || e[2] > best.games)) best = { role, winrate: e[1] / e[2], games: e[2] };
+  }
+  return best || { role: req.query.role || null, winrate: null, games: 0 };
+}));
+
+app.get('/api/runes/pages', h(async () => { needClient(); return C.runePages(lcu); }));
+app.post('/api/runes/apply', h(async (req) => {
+  needClient();
+  const r = await applyBuildRunes(champId(req.body.championId), req.body.role, req.body.replacePageId, req.body.rank);
+  if (live.champSelect && live.champSelect.pick) lastAuto = `${live.champSelect.pick.championId}:${(live.champSelect.team.find((p) => p.isMe) || {}).position}`;
+  return r;
+}));
+
+app.post('/api/recommend', h(async (req) => {
+  const body = req.body || {};
+  let draft;
+  if (body.fromChampSelect) {
+    const cs = live.champSelect;
+    if (!cs) throw C.fail('No estás en selección de campeones', 409);
+    const me = cs.team.find((p) => p.isMe) || {};
+    draft = {
+      role: body.role || me.position,
+      allies: cs.team.filter((p) => !p.isMe).map((p) => ({ championId: p.championId || p.intent, role: p.position })),
+      enemies: cs.enemies.map((p) => ({ championId: p.championId, role: p.position })),
+      bans: cs.bans.map((b) => b.championId),
+    };
+  } else {
+    const list = (arr) => (Array.isArray(arr) ? arr : []).slice(0, 5)
+      .map((x) => ({ championId: Number(x.championId) || 0, role: ugg.ROLES.includes(x.role) ? x.role : undefined }));
+    draft = { role: body.role, allies: list(body.allies), enemies: list(body.enemies), bans: [] };
+  }
+  draft.rank = ugg.RANKS[body.rank] ? body.rank : config.rank;
+  const onlyOwned = body.onlyOwned !== undefined ? !!body.onlyOwned : config.onlyOwned;
+  if (onlyOwned) { draft.owned = await ownedChampions().catch(() => []); draft.onlyOwned = true; }
+  return recommend(draft);
+}));
+
+app.get('/api/matches', h(async (req) => { needClient(); return C.matches(lcu, req.query.count); }));
+app.get('/api/matches/:id', h(async (req) => { needClient(); return C.matchDetail(lcu, req.params.id); }));
+
+app.post('/api/notify/test', h(async () => {
+  if (!config.ntfyTopic) throw C.fail('Primero escribe un tema de ntfy en Ajustes');
+  if (!(await pushPhone('Prueba de LoL Mobile', 'Si ves esto, las notificaciones funcionan.'))) throw C.fail('ntfy no respondió', 502);
+}));
+
+// ---------- WebSocket para el celular ----------
+
+const server = http.createServer(app);
+const wss = new WebSocketServer({ noServer: true });
+
+server.on('upgrade', (req, socket, head) => {
+  const url = new URL(req.url, 'http://x');
+  if (url.pathname !== '/ws' || !sameToken(url.searchParams.get('t'))) {
+    socket.write('HTTP/1.1 401 Unauthorized\r\n\r\n');
+    socket.destroy();
+    return;
+  }
+  wss.handleUpgrade(req, socket, head, (ws) => {
+    ws.token = url.searchParams.get('t');
+    ws.isAlive = true;
+    ws.on('pong', () => { ws.isAlive = true; });
+    ws.send(JSON.stringify({ type: 'live', live }));
+  });
+});
+
+setInterval(() => {
+  for (const ws of wss.clients) {
+    if (!ws.isAlive) { ws.terminate(); continue; }
+    ws.isAlive = false;
+    ws.ping();
+  }
+}, 25000);
+
+let pending = null;
+function broadcast() {
+  if (pending) return;
+  pending = setTimeout(() => {
+    pending = null;
+    const msg = JSON.stringify({ type: 'live', live });
+    for (const ws of wss.clients) if (ws.readyState === 1) ws.send(msg);
+  }, 80);
+}
+
+// ---------- Arranque ----------
+
+function lanUrls() {
+  const out = [];
+  for (const [name, list] of Object.entries(os.networkInterfaces())) {
+    if (/virtual|vmware|vbox|vethernet|wsl|hyper-v|docker|zerotier|tailscale/i.test(name)) continue;
+    for (const a of list || []) {
+      if (a.family === 'IPv4' && !a.internal) out.push(`http://${a.address}:${PORT}`);
+    }
+  }
+  return out.sort((a, b) => Number(/\/\/192\.168\./.test(b)) - Number(/\/\/192\.168\./.test(a)));
+}
+
+// ---------- Servidor de enlace (vincular por código desde cualquier red) ----------
+
+let relay = null;
+async function startRelay() {
+  const url = await resolveRelayUrl();
+  if (!url) {
+    console.log('  Vinculación por internet no disponible todavía (solo red local). Se reintenta cada 5 min.');
+    setTimeout(() => startRelay().catch(() => {}), 5 * 60 * 1000).unref();
+    return;
+  }
+  console.log(`  Vinculación por internet: ${url}`);
+  relay = new RelayClient({ url, id: config.agentId, secret: config.agentSecret, port: PORT, onPair: pairDevice });
+  let lastCode = null;
+  relay.on('status', () => {
+    const st = relay.status();
+    if (st.code && st.code.code !== lastCode) {
+      lastCode = st.code.code;
+      console.log(`  🔗 Código para vincular el celular: ${st.code.code.slice(0, 3)} ${st.code.code.slice(3)}  (vence en 10 min)`);
+    }
+  });
+  relay.start();
+}
+
+function openBrowser(url) {
+  if (process.platform !== 'win32') return;
+  require('child_process').exec(`start "" "${url}"`, { windowsHide: true }, () => {});
+}
+
+server.on('error', (e) => {
+  if (e.code === 'EADDRINUSE') {
+    console.error(`\n  LoL Mobile ya está abierto en esta PC (puerto ${PORT} ocupado).`);
+    if (!NO_OPEN) openBrowser(`http://localhost:${PORT}/pc.html`);
+    setTimeout(() => process.exit(1), 1500);
+  } else {
+    throw e;
+  }
+});
+
+server.listen(PORT, '0.0.0.0', () => {
+  const urls = lanUrls();
+  const link = (base) => `${base}/#t=${config.token}`;
+  console.log('\n  LoL Mobile para PC' + (MOCK ? '  (MODO SIMULADO: no usa tu cliente real)' : ''));
+  console.log('  ─────────────────────────────────────────────');
+  console.log(`  Panel en esta PC: http://localhost:${PORT}/pc.html`);
+  if (urls[0]) {
+    console.log(`  En el celular, misma red WiFi: ${link(urls[0])}`);
+    if (!isSea) {
+      const appLink = `lolmobile://pair?s=${encodeURIComponent(urls[0])}&t=${config.token}`;
+      console.log('\n  QR para la app (misma red WiFi):\n');
+      qrcode.generate(appLink, { small: true });
+    }
+  }
+  console.log('  No compartas el código ni el enlace: quien los tenga puede controlar tu cliente.\n');
+  lcu.start();
+  startRelay().catch((e) => console.error('  Error con el servidor de enlace:', e.message));
+  if (!NO_OPEN) openBrowser(`http://localhost:${PORT}/pc.html`);
+});

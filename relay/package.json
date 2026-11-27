@@ -1,0 +1,16 @@
+{
+  "name": "lol-mobile-relay",
+  "version": "1.0.0",
+  "description": "Servidor de enlace de LoL Mobile: une la app del celular con el programa de PC por internet.",
+  "main": "server.js",
+  "private": true,
+  "scripts": {
+    "start": "node server.js"
+  },
+  "engines": {
+    "node": ">=18"
+  },
+  "dependencies": {
+    "ws": "^8.18.0"
+  }
+}

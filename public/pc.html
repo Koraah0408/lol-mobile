@@ -1,0 +1,146 @@
+<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>LoL Mobile para PC</title>
+  <link rel="icon" href="icon.svg" type="image/svg+xml">
+  <style>
+    :root { --bg:#0a0e13; --panel:#111922; --panel2:#172230; --line:#243243; --text:#ece8de; --muted:#8d99a8; --gold:#c8aa6e; --gold2:#f0e6d2; --blue:#0ac8b9; --good:#3ecf8e; --bad:#ff5d6c; --warn:#f5b942; color-scheme: dark; }
+    * { box-sizing: border-box; }
+    body { margin:0; min-height:100vh; background: radial-gradient(circle at 50% 0%, #10262b, var(--bg) 55%); color:var(--text); font:15px/1.45 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif; display:flex; justify-content:center; padding:32px 16px; }
+    main { width:100%; max-width:560px; }
+    header { display:flex; align-items:center; gap:12px; margin-bottom:22px; }
+    header img { width:44px; height:44px; }
+    h1 { margin:0; font-size:22px; color:var(--gold2); }
+    header p { margin:0; color:var(--muted); font-size:13px; }
+    .card { background:var(--panel); border:1px solid var(--line); border-radius:16px; padding:20px; margin-bottom:14px; }
+    h2 { margin:0 0 12px; font-size:12.5px; text-transform:uppercase; letter-spacing:.9px; color:var(--gold); }
+    .code { font: 800 54px/1 ui-monospace, "Cascadia Mono", Consolas, monospace; letter-spacing:10px; text-align:center; color:var(--gold2); padding:18px 0 8px; }
+    .code.dim { color:#3a4a5c; }
+    .center { text-align:center; }
+    .muted { color:var(--muted); }
+    .small { font-size:13px; }
+    ol { margin:12px 0 0; padding-left:20px; color:var(--muted); }
+    ol li { margin:4px 0; }
+    ol b { color:var(--text); }
+    .row { display:flex; align-items:center; justify-content:space-between; gap:10px; padding:8px 0; }
+    .row + .row { border-top:1px solid var(--line); }
+    .dot { display:inline-block; width:9px; height:9px; border-radius:50%; margin-right:8px; background:var(--muted); }
+    .ok { background:var(--good); } .bad { background:var(--bad); } .warn { background:var(--warn); }
+    button { font:inherit; color:var(--text); background:var(--panel2); border:1px solid var(--line); border-radius:10px; padding:8px 12px; cursor:pointer; font-weight:600; }
+    button:hover { border-color:var(--gold); }
+    button.del { color:#ffd6da; border-color:rgba(255,93,108,.45); background:rgba(255,93,108,.1); padding:5px 10px; font-size:13px; }
+    details summary { cursor:pointer; color:var(--muted); font-size:13px; }
+    code { font-size:12px; word-break:break-all; color:var(--muted); }
+    .bar { height:4px; background:#1f2c3a; border-radius:9px; overflow:hidden; margin-top:10px; }
+    .bar i { display:block; height:100%; background:var(--blue); transition:width 1s linear; }
+  </style>
+</head>
+<body>
+<main>
+  <header>
+    <img src="icon.svg" alt="">
+    <div><h1>LoL Mobile para PC</h1><p>Deja esta ventana abierta mientras juegas. Puedes minimizarla.</p></div>
+  </header>
+
+  <section class="card">
+    <h2>Vincula tu celular</h2>
+    <div id="code" class="code dim">······</div>
+    <div class="bar"><i id="bar" style="width:0"></i></div>
+    <p id="code-msg" class="center small muted">Conectando con el servidor de enlace…</p>
+    <ol>
+      <li>Instala <b>LoL Mobile</b> en tu celular.</li>
+      <li>Ábrela y escribe este código. Funciona con datos móviles o cualquier WiFi.</li>
+      <li>Listo: ya puedes aceptar partidas, poner runas y ver recomendaciones.</li>
+    </ol>
+  </section>
+
+  <section class="card">
+    <h2>Estado</h2>
+    <div class="row"><span><i id="lol-dot" class="dot"></i>League of Legends</span><span id="lol" class="small muted">—</span></div>
+    <div class="row"><span><i id="relay-dot" class="dot"></i>Servidor de enlace</span><span id="relay" class="small muted">—</span></div>
+  </section>
+
+  <section class="card">
+    <h2>Celulares vinculados</h2>
+    <div id="devices" class="small muted">Ninguno todavía.</div>
+  </section>
+
+  <section class="card">
+    <details>
+      <summary>Usar solo en la red local (sin internet)</summary>
+      <p class="small muted">Abre este enlace en el celular conectado a la misma red WiFi que esta PC. No lo compartas.</p>
+      <div id="lan"></div>
+    </details>
+  </section>
+</main>
+
+<script>
+  'use strict';
+  const $ = (s) => document.querySelector(s);
+  const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  const PHASES = { None: 'Abierto', Lobby: 'En el lobby', Matchmaking: 'Buscando partida', ReadyCheck: '¡Partida encontrada!', ChampSelect: 'Selección de campeones', InProgress: 'En partida', EndOfGame: 'Fin de la partida' };
+  let state = null;
+
+  async function load() {
+    try {
+      const r = await fetch('/local/status', { cache: 'no-store' });
+      state = await r.json();
+      render();
+    } catch {
+      $('#code-msg').textContent = 'El programa de PC se cerró. Vuelve a abrir LoL Mobile.';
+      $('#code').className = 'code dim';
+    }
+  }
+
+  function render() {
+    const s = state;
+    const lolOk = s.lol.connected;
+    $('#lol-dot').className = 'dot ' + (lolOk ? 'ok' : 'warn');
+    $('#lol').textContent = lolOk ? `${s.lol.summoner || ''} · ${PHASES[s.lol.phase] || s.lol.phase}${s.mock ? ' (simulado)' : ''}` : 'Ábrelo y se conecta solo';
+
+    const r = s.relay;
+    $('#relay-dot').className = 'dot ' + (r.connected ? 'ok' : r.url ? 'bad' : 'warn');
+    $('#relay').textContent = r.connected ? 'Conectado' : (r.error || 'Desconectado');
+
+    if (r.code) {
+      $('#code').className = 'code';
+      $('#code').textContent = r.code.code.slice(0, 3) + ' ' + r.code.code.slice(3);
+      tick();
+    } else {
+      $('#code').className = 'code dim';
+      $('#code').textContent = '··· ···';
+      $('#bar').style.width = '0';
+      $('#code-msg').textContent = r.url ? (r.connected ? 'Generando código…' : 'Sin conexión con el servidor de enlace. Revisa tu internet.') : 'La vinculación por internet no está configurada. Usa la red local (abajo).';
+    }
+
+    $('#devices').innerHTML = s.devices.length
+      ? s.devices.map((d) => `<div class="row"><span>📱 ${esc(d.name)} <span class="muted">· ${new Date(d.created).toLocaleDateString('es')}</span></span><button class="del" data-i="${d.i}">Quitar</button></div>`).join('')
+      : 'Ninguno todavía.';
+    $('#lan').innerHTML = s.lan.map((u) => `<p><code>${esc(u)}</code></p>`).join('') || '<p class="small muted">No se encontró una red local.</p>';
+  }
+
+  function tick() {
+    if (!state || !state.relay.code) return;
+    const left = Math.max(0, state.relay.code.expires - Date.now());
+    $('#bar').style.width = (100 * left / 600000).toFixed(1) + '%';
+    const m = Math.floor(left / 60000);
+    const sec = Math.floor((left % 60000) / 1000);
+    $('#code-msg').textContent = `Vence en ${m}:${String(sec).padStart(2, '0')}. Se renueva solo.`;
+  }
+
+  document.addEventListener('click', async (e) => {
+    const b = e.target.closest('button.del');
+    if (!b) return;
+    if (!confirm('¿Quitar este celular? Tendrá que vincularse otra vez con un código nuevo.')) return;
+    await fetch('/local/devices/' + b.dataset.i, { method: 'DELETE' });
+    load();
+  });
+
+  load();
+  setInterval(load, 2000);
+  setInterval(tick, 1000);
+</script>
+</body>
+</html>

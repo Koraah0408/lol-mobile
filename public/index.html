@@ -1,0 +1,66 @@
+<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#0a0e13">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <title>LoL Mobile</title>
+  <link rel="manifest" href="manifest.json">
+  <link rel="icon" href="icon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="icon.svg">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <header class="top">
+    <div class="brand"><img src="icon.svg" alt=""><span>LoL Mobile</span></div>
+    <div id="conn" class="pill">Conectando…</div>
+  </header>
+
+  <main id="view" aria-live="polite"></main>
+
+  <nav class="tabs" aria-label="Secciones">
+    <button data-tab="home" class="on">
+      <svg viewBox="0 0 24 24"><path d="M3 11.5 12 4l9 7.5V20a1 1 0 0 1-1 1h-5v-6H9v6H4a1 1 0 0 1-1-1z"/></svg>
+      <span>Inicio</span>
+    </button>
+    <button data-tab="draft">
+      <svg viewBox="0 0 24 24"><path d="m4 3 7 7-1.5 1.5L3 5V3zm16 0v2l-6.5 6.5L12 10l7-7zM8.5 13.5 11 16l-3 3 1 1-1.5 1.5L5 19l-1.5 1.5L2 19l1.5-1.5L1 15l1.5-1.5 1 1zm7 0 3 3 1-1L21 17l-1.5 1.5L21 20l-1.5 1.5-1.5-1.5-2.5 2.5L14 21l1-1-3-3z"/></svg>
+      <span>Draft</span>
+    </button>
+    <button data-tab="champs">
+      <svg viewBox="0 0 24 24"><path d="M4 4h7v7H4zm9 0h7v7h-7zM4 13h7v7H4zm9 0h7v7h-7z"/></svg>
+      <span>Campeones</span>
+    </button>
+    <button data-tab="matches">
+      <svg viewBox="0 0 24 24"><path d="M4 5h16v3H4zm0 5.5h16v3H4zM4 16h16v3H4z"/></svg>
+      <span>Partidas</span>
+    </button>
+    <button data-tab="settings">
+      <svg viewBox="0 0 24 24"><path d="M19.4 13a7.5 7.5 0 0 0 0-2l2.1-1.6-2-3.4-2.5 1a7.6 7.6 0 0 0-1.7-1L15 3.3h-4L10.6 6a7.6 7.6 0 0 0-1.7 1l-2.5-1-2 3.4L6.6 11a7.5 7.5 0 0 0 0 2l-2.1 1.6 2 3.4 2.5-1a7.6 7.6 0 0 0 1.7 1l.4 2.7h4l.4-2.7a7.6 7.6 0 0 0 1.7-1l2.5 1 2-3.4zM12 15.5a3.5 3.5 0 1 1 0-7 3.5 3.5 0 0 1 0 7z"/></svg>
+      <span>Ajustes</span>
+    </button>
+  </nav>
+
+  <!-- Partida encontrada -->
+  <div id="rc" class="rc" hidden>
+    <div class="rc-box">
+      <div class="rc-ring"><svg viewBox="0 0 100 100"><circle cx="50" cy="50" r="44"/><circle id="rc-arc" cx="50" cy="50" r="44"/></svg><b id="rc-left">12</b></div>
+      <h2>¡Partida encontrada!</h2>
+      <p id="rc-msg">Tienes unos segundos para aceptar.</p>
+      <div class="rc-actions">
+        <button class="btn big good" data-act="accept">Aceptar</button>
+        <button class="btn ghost" data-act="decline">Rechazar</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="modal" class="modal" hidden><div class="sheet" id="sheet"></div></div>
+  <div id="toasts" class="toasts"></div>
+
+  <script src="config.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>

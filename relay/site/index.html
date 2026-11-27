@@ -1,0 +1,86 @@
+<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#0a0e13">
+  <title>LoL Mobile · Controla League of Legends desde tu celular</title>
+  <meta name="description" content="Acepta partidas, pon runas y recibe recomendaciones de picks de League of Legends desde tu celular.">
+  <link rel="icon" href="app/icon.svg" type="image/svg+xml">
+  <style>
+    :root { --bg:#0a0e13; --panel:#111922; --panel2:#172230; --line:#243243; --text:#ece8de; --muted:#8d99a8; --gold:#c8aa6e; --gold2:#f0e6d2; --blue:#0ac8b9; color-scheme: dark; }
+    * { box-sizing: border-box; }
+    body { margin:0; background: radial-gradient(circle at 50% -10%, #12323a, var(--bg) 55%) no-repeat, var(--bg); color:var(--text); font:16px/1.5 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif; }
+    .wrap { max-width:960px; margin:0 auto; padding:0 16px; }
+    nav { display:flex; align-items:center; gap:10px; padding:18px 0; font-weight:800; color:var(--gold2); }
+    nav img { width:32px; height:32px; }
+    .hero { text-align:center; padding:48px 0 32px; }
+    .hero h1 { font-size:clamp(30px, 6vw, 52px); line-height:1.08; margin:0 0 14px; color:var(--gold2); letter-spacing:-.5px; }
+    .hero h1 span { color:var(--blue); }
+    .hero p { color:var(--muted); font-size:18px; max-width:620px; margin:0 auto 28px; }
+    .dl { display:grid; grid-template-columns:repeat(auto-fit, minmax(240px, 1fr)); gap:14px; max-width:720px; margin:0 auto; }
+    .btn { display:flex; align-items:center; gap:14px; padding:16px 18px; border-radius:16px; text-decoration:none; color:var(--text); background:var(--panel); border:1px solid var(--line); transition:transform .1s, border-color .15s; }
+    .btn:hover { transform:translateY(-2px); border-color:var(--gold); }
+    .btn svg { width:34px; height:34px; flex:none; fill:var(--gold); }
+    .btn b { display:block; font-size:16px; }
+    .btn small { color:var(--muted); }
+    .btn.main { background:linear-gradient(180deg,#4a3c22,#33291a); border-color:var(--gold); }
+    .web { display:block; text-align:center; margin-top:14px; color:var(--blue); }
+    h2 { text-align:center; color:var(--gold); text-transform:uppercase; letter-spacing:1.2px; font-size:14px; margin:56px 0 18px; }
+    .steps { display:grid; grid-template-columns:repeat(auto-fit, minmax(220px, 1fr)); gap:14px; }
+    .step { background:var(--panel); border:1px solid var(--line); border-radius:16px; padding:18px; }
+    .step i { display:inline-grid; place-items:center; width:30px; height:30px; border-radius:50%; background:var(--gold); color:var(--bg); font-style:normal; font-weight:800; margin-bottom:8px; }
+    .step b { display:block; color:var(--gold2); }
+    .step p { margin:4px 0 0; color:var(--muted); font-size:14.5px; }
+    .feat { display:grid; grid-template-columns:repeat(auto-fit, minmax(260px, 1fr)); gap:10px; }
+    .feat div { padding:14px 16px; border-radius:14px; background:var(--panel2); border:1px solid var(--line); }
+    .feat b { color:var(--gold2); }
+    .feat span { display:block; color:var(--muted); font-size:14px; }
+    footer { color:var(--muted); font-size:12.5px; text-align:center; padding:48px 0 32px; }
+    .code { font:800 15px ui-monospace,Consolas,monospace; color:var(--gold2); background:#0d151e; padding:2px 7px; border-radius:6px; }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <nav><img src="app/icon.svg" alt="">LoL Mobile</nav>
+
+    <section class="hero">
+      <h1>League of Legends<br><span>en tu celular</span></h1>
+      <p>Acepta la partida desde el sillón, pon las runas de los mejores jugadores y recibe picks recomendados según tu draft.</p>
+      <div class="dl">
+        <a class="btn main" href="descargas/LoL-Mobile-PC.exe" download>
+          <svg viewBox="0 0 24 24"><path d="M3 5.5 10 4.5v7H3zm0 13 7 1v-7H3zM11 4.4 21 3v8.5H11zM11 19.6 21 21v-8.5H11z"/></svg>
+          <span><b>1. Programa para PC</b><small>Windows · se abre y te da un código</small></span>
+        </a>
+        <a class="btn" href="descargas/LoL-Mobile.apk" download>
+          <svg viewBox="0 0 24 24"><path d="M17.6 9.5 19.4 6.4a.5.5 0 0 0-.9-.5l-1.8 3.1A10.8 10.8 0 0 0 12 8a10.8 10.8 0 0 0-4.7 1L5.5 5.9a.5.5 0 0 0-.9.5l1.8 3.1A9.9 9.9 0 0 0 2 17h20a9.9 9.9 0 0 0-4.4-7.5zM7 14.3a1 1 0 1 1 0-2 1 1 0 0 1 0 2zm10 0a1 1 0 1 1 0-2 1 1 0 0 1 0 2z"/></svg>
+          <span><b>2. App para Android</b><small>APK · escribe el código y listo</small></span>
+        </a>
+      </div>
+      <a class="web" href="app/">¿iPhone o no quieres instalar nada? Úsala desde el navegador →</a>
+    </section>
+
+    <h2>Cómo se vincula</h2>
+    <div class="steps">
+      <div class="step"><i>1</i><b>Abre el programa en tu PC</b><p>Se abre una ventana con un código, por ejemplo <span class="code">K7P 2QX</span>.</p></div>
+      <div class="step"><i>2</i><b>Escríbelo en el celular</b><p>En la app o en la versión web. Funciona con datos móviles o cualquier WiFi.</p></div>
+      <div class="step"><i>3</i><b>Juega</b><p>Cuando encuentres partida, el celular suena y la aceptas con un toque.</p></div>
+    </div>
+
+    <h2>Qué puedes hacer</h2>
+    <div class="feat">
+      <div><b>Aceptar partida</b><span>Con alarma en el celular o de forma automática.</span></div>
+      <div><b>Runas con un toque</b><span>Las de Maestro+ o Esmeralda+, para cualquier campeón y rol.</span></div>
+      <div><b>Picks recomendados</b><span>Según tu rival de línea, tus aliados y el daño de tu equipo.</span></div>
+      <div><b>Draft completo</b><span>Banea, muestra y fija campeón; cambia de rol con tus aliados.</span></div>
+      <div><b>Enfrentamientos</b><span>A quién le gana y contra quién pierde cada campeón.</span></div>
+      <div><b>Historial</b><span>Tus partidas recientes con KDA, daño y objetos.</span></div>
+    </div>
+
+    <footer>
+      LoL Mobile no está afiliado ni respaldado por Riot Games. League of Legends es una marca de Riot Games, Inc.<br>
+      Solo automatiza acciones del cliente (aceptar, runas, selección); no modifica el juego. Estadísticas de u.gg y Data Dragon.
+    </footer>
+  </div>
+</body>
+</html>

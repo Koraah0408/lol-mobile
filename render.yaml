@@ -1,0 +1,13 @@
+# Despliegue del servidor de enlace en Render (plan gratis).
+# En render.com: New → Blueprint → elige este repositorio.
+services:
+  - type: web
+    name: lol-mobile-relay
+    runtime: node
+    plan: free
+    buildCommand: cd relay && npm install --omit=dev && cd .. && node scripts/build-relay-site.js
+    startCommand: node relay/server.js
+    healthCheckPath: /health
+    envVars:
+      - key: DOWNLOAD_BASE
+        value: https://github.com/Koraah0408/lol-mobile/releases/latest/download
