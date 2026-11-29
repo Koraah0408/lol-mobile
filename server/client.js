@@ -9,6 +9,16 @@ const PAGE_PREFIX = 'LoL Mobile';
 // Páginas que otras apps (iTero, Blitz, etc.) crean y que se pueden reutilizar si no hay espacio.
 const TOOL_PAGE_RE = /^(LoL Mobile|LM:)/i;
 
+// Modo de juego según la cola: ARAM (y sus variantes) y Arena usan otros datos que la Grieta.
+const ARAM_QUEUES = new Set([450, 100, 720, 2400, 3270]);
+const ARENA_QUEUES = new Set([1700, 1710, 1810, 1820]);
+function modeOfQueue(q) {
+  const n = Number(q);
+  if (ARAM_QUEUES.has(n)) return 'aram';
+  if (ARENA_QUEUES.has(n)) return 'arena';
+  return 'sr';
+}
+
 function fail(message, status = 400, extra = {}) {
   return Object.assign(new Error(message), { status, ...extra });
 }
@@ -129,6 +139,9 @@ function simplifySession(s) {
   return {
     me,
     queueId: s.queueId || null,
+    mode: modeOfQueue(s.queueId),
+    // ARAM: campeones en la banca que puedes tomar.
+    bench: s.benchEnabled ? (s.benchChampions || []).map((b) => b.championId).filter(Boolean) : [],
     team: s.myTeam.map((p) => ({
       cellId: p.cellId,
       championId: p.championId || 0,
@@ -231,6 +244,21 @@ async function setSpells(lcu, spell1Id, spell2Id) {
     'No se pudieron cambiar los hechizos');
 }
 
+/** ARAM: cambia tu campeón por uno de la banca. */
+async function benchSwap(lcu, championId) {
+  return ok(await lcu.request('POST', `/lol-champ-select/v1/session/bench/swap/${Number(championId)}`), 'No se pudo tomar ese campeón de la banca');
+}
+
+/** ARAM: volver a tirar (reroll). */
+async function reroll(lcu) {
+  return ok(await lcu.request('POST', '/lol-champ-select/v1/session/my-selection/reroll'), 'No se pudo volver a tirar');
+}
+
+async function rerollsLeft(lcu) {
+  const r = await lcu.get('/lol-summoner/v1/current-summoner/rerollPoints').catch(() => null);
+  return r && typeof r.numberOfRolls === 'number' ? r.numberOfRolls : null;
+}
+
 const SWAP_KINDS = { position: 'position-swaps', pickOrder: 'pick-order-swaps', trades: 'trades' };
 async function swap(lcu, kind, id, op) {
   if (!SWAP_KINDS[kind]) throw fail('Tipo de intercambio inválido');
@@ -310,6 +338,18 @@ function mapParticipant(p, ident) {
     spells: [p.spell1Id, p.spell2Id],
     items: [st.item0, st.item1, st.item2, st.item3, st.item4, st.item5, st.item6].map((x) => x || 0),
     perks: [st.perkPrimaryStyle, st.perkSubStyle, st.perk0].filter(Boolean),
+    lane: (p.timeline && p.timeline.lane) || '',
+    roleTag: (p.timeline && p.timeline.role) || '',
+    kp: 0,
+    healed: st.totalHeal || 0,
+    taken: st.totalDamageTaken || 0,
+    wardsPlaced: st.wardsPlaced || 0,
+    wardsKilled: st.wardsKilled || 0,
+    controlWards: st.visionWardsBoughtInGame || 0,
+    turretDmg: st.damageDealtToTurrets || st.damageDealtToBuildings || 0,
+    objDmg: st.damageDealtToObjectives || 0,
+    firstBlood: !!(st.firstBloodKill || st.firstBloodAssist),
+    ccTime: st.timeCCingOthers || 0,
   };
 }
 
@@ -354,7 +394,7 @@ async function matchDetail(lcu, gameId) {
 }
 
 module.exports = {
-  POS_FROM_LCU, fail,
+  POS_FROM_LCU, fail, modeOfQueue, benchSwap, reroll, rerollsLeft,
   summary, phase, readyCheck, accept, decline, startQueue, stopQueue,
   lobby, mapLobby, setRoles,
   simplifySession, champSelect, hover, lock, setSpells, swap,

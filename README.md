@@ -16,6 +16,13 @@ Controla el cliente de League of Legends desde el celular, desde cualquier red:
 - **Plan de partida**: consejos escritos contra cada rival, línea favorable o difícil, y build de
   Maestro+ con ajustes contra ese equipo (antiheal, armadura, resistencia mágica, penetración).
 - **Avisos con el celular bloqueado** (APK): notificación con sonido y botón «Aceptar».
+- **Premades y rachas**: quién va en dúo, rachas de victorias/derrotas, maestría y one-tricks.
+- **Partida en vivo en el celular**: marcador, oro por equipo, timers de dragón, larvas, heraldo, barón
+  e inhibidores, siguiente objeto y rastreador de Destello/hechizos rivales.
+- **Análisis de partidas**: nota por área (CS, visión, participación, daño, muertes) contra tu rol y tu
+  rival de línea, tendencias y consejos de qué mejorar.
+- **ARAM**: build y runas de ARAM, mejor opción entre tu campeón y la banca, y volver a tirar.
+  Arena se activa sola cuando u.gg tenga datos del modo.
 - **Enfrentamientos** e **historial** de partidas.
 
 ## Cómo se usa

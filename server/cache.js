@@ -49,10 +49,19 @@ async function cached(key, ttlMs, loader) {
   return p;
 }
 
-async function fetchJson(url) {
-  const r = await fetch(url, { headers: { 'User-Agent': 'lol-mobile/1.0', Accept: 'application/json' } });
-  if (!r.ok) throw Object.assign(new Error(`HTTP ${r.status} al descargar ${url}`), { status: r.status });
-  return r.json();
+/** Descarga JSON; si la conexión se corta a la mitad, reintenta una vez. */
+async function fetchJson(url, tries = 2) {
+  try {
+    const r = await fetch(url, {
+      headers: { 'User-Agent': 'lol-mobile/1.0', Accept: 'application/json' },
+      signal: AbortSignal.timeout(30000),
+    });
+    if (!r.ok) throw Object.assign(new Error(`HTTP ${r.status} al descargar ${url}`), { status: r.status });
+    return await r.json();
+  } catch (e) {
+    if (e.status || tries <= 1) throw e;
+    return fetchJson(url, tries - 1);
+  }
 }
 
 module.exports = { cached, fetchJson, HOUR };

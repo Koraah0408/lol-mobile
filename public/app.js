@@ -10,7 +10,7 @@ const norm = (s) => String(s || '').normalize('NFD').replace(/[̀-ͯ]/g, '').toL
 
 const ROLES = ['top', 'jungle', 'mid', 'adc', 'support'];
 const ROLE_SHORT = { top: 'TOP', jungle: 'JG', mid: 'MID', adc: 'ADC', support: 'SUP', fill: 'FILL' };
-const ROLE_LABEL = { top: 'Top', jungle: 'Jungla', mid: 'Medio', adc: 'ADC', support: 'Soporte', fill: 'Cualquiera' };
+const ROLE_LABEL = { top: 'Top', jungle: 'Jungla', mid: 'Medio', adc: 'ADC', support: 'Soporte', fill: 'Cualquiera', aram: 'ARAM', arena: 'Arena' };
 const TIERS = {
   IRON: 'Hierro', BRONZE: 'Bronce', SILVER: 'Plata', GOLD: 'Oro', PLATINUM: 'Platino', EMERALD: 'Esmeralda',
   DIAMOND: 'Diamante', MASTER: 'Maestro', GRANDMASTER: 'Gran Maestro', CHALLENGER: 'Retador',
@@ -75,6 +75,10 @@ const S = {
   players: null, playersKey: '',
   poolRole: 'mid',
   bg: null,
+  ingameAt: 0,
+  cds: {},
+  analysis: null, analysisErr: null,
+  aram: null, aramKey: '',
 };
 
 // ---------------------------------------------------------------------------
@@ -343,6 +347,8 @@ function onLive(live) {
   if (IN_GAME.includes(live.phase) && S.lastPhase && !IN_GAME.includes(S.lastPhase)) { S.game = null; S.forceSim = false; setTab('draft'); }
   if (live.phase !== 'ChampSelect') S.mine = null;
   S.lastPhase = live.phase;
+  if (live.ingame && (!prev.ingame || prev.ingame.time !== live.ingame.time)) S.ingameAt = Date.now();
+  if (!live.ingame) S.cds = {};
   keepAwake(['Matchmaking', 'ReadyCheck', 'ChampSelect'].includes(live.phase));
 
   if (!prev.connected && live.connected && S.tab === 'matches') { S.matches = null; }
@@ -444,8 +450,28 @@ document.addEventListener('pointerdown', () => {
 }, { once: true });
 
 // Relojes (cola, turno, partida encontrada) se actualizan sin redibujar.
+const gameNow = () => (S.live.ingame ? S.live.ingame.time + (Date.now() - S.ingameAt) / 1000 : 0);
+function objText(at, until) {
+  const now = gameNow();
+  if (until && now > until) return 'Se fue';
+  return at - now <= 0 ? '¡Disponible!' : mmss(at - now);
+}
+
 setInterval(() => {
   const L = S.live;
+  if (L.ingame) {
+    const now = gameNow();
+    $$('[data-gclock]').forEach((el) => { el.textContent = mmss(now); });
+    $$('[data-obj-at]').forEach((el) => {
+      const t = objText(Number(el.dataset.objAt), Number(el.dataset.until) || 0);
+      if (el.textContent !== t) { el.textContent = t; el.classList.toggle('up', t === '¡Disponible!'); }
+    });
+    $$('[data-cd-end]').forEach((el) => {
+      const left = Number(el.dataset.cdEnd) - now;
+      el.textContent = left > 0 ? Math.ceil(left) : '';
+      el.parentElement.classList.toggle('oncd', left > 0);
+    });
+  }
   const dt = (Date.now() - S.liveAt) / 1000;
   const q = $('[data-clock="queue"]');
   if (q && L.search) q.textContent = mmss(L.search.time + dt);
@@ -572,7 +598,7 @@ function renderDraft() {
   if (!cs && IN_GAME.includes(S.live.phase) && !S.forceSim) return renderGame();
   if (cs) {
     mount('draft-live', `<div id="d-turn"></div><div id="d-teams"></div><div id="d-swaps"></div><div id="d-mine"></div><div id="d-rec"></div>`);
-    patch('d-turn', turnHtml(cs));
+    patch('d-turn', cs.mode === 'aram' ? aramHtml(cs) : turnHtml(cs));
     patch('d-teams', teamsHtml(cs));
     patch('d-swaps', swapsHtml(cs));
     patch('d-mine', mineHtml(cs));
@@ -587,7 +613,31 @@ function renderDraft() {
       </div>`);
     patch('m-teams', manualTeamsHtml());
   }
+  if (cs && cs.mode !== 'sr') {
+    patch('d-rec', cs.mode === 'arena' ? '<div class="card"><h3>Arena</h3><div class="small muted">Las recomendaciones de picks son para la Grieta. Arriba tienes la build de Arena de tu campeón cuando u.gg tenga datos del modo.</div></div>' : '');
+    return;
+  }
   ensureRec();
+}
+
+function aramHtml(cs) {
+  const me = cs.team.find((p) => p.isMe) || {};
+  const key = JSON.stringify([me.championId, cs.bench, cs.team.map((p) => p.championId)]);
+  if (S.aramKey !== key) {
+    S.aramKey = key;
+    api('/aram').then((r) => { if (S.aramKey === key) { S.aram = r; if (S.tab === 'draft') renderDraft(); } }).catch(() => {});
+  }
+  const r = S.aram;
+  const rows = r ? r.list.map((x, i) => `
+    <div class="rec">${champIco(x.id)}<div class="grow">
+      <div class="row between"><b>${esc(champName(x.id))}${x.current ? ' <span class="small gold-t">(el tuyo)</span>' : ''}${i === 0 ? ' <span class="small good-t">★ mejor</span>' : ''}</b>
+        ${x.bench ? `<button class="btn sm good" data-act="bench" data-id="${x.id}">Tomar</button>` : ''}</div>
+      <ul class="reasons">${x.reasons.map((y) => `<li class="${y.good ? 'g' : 'b'}">${esc(y.text)}</li>`).join('')}</ul></div></div>`).join('') : '<div class="skel"></div>';
+  return `<div class="card turn mine" style="display:block">
+    <div class="row between"><div><b style="font-size:18px">ARAM</b><div class="small muted">Te tocó ${esc(champName(me.championId))}</div></div><div class="t" data-clock="cs"></div></div>
+    <button class="btn block mt" data-act="reroll" ${r && r.rerolls === 0 ? 'disabled' : ''}>🎲 Volver a tirar${r && r.rerolls != null ? ` (${r.rerolls})` : ''}</button>
+    <div class="small muted mt">Tu campeón y la banca, de mejor a peor para esta partida:</div>${rows}
+  </div>`;
 }
 
 function turnHtml(cs) {
@@ -622,7 +672,8 @@ function pinfo(cellId, side) {
   const P = S.players && S.players[side] && S.players[side].find((x) => x.cellId === cellId);
   if (!P) return '';
   const html = playerLine(P);
-  return html ? `<div class="small muted ellipsis">${html}</div>` : '';
+  const grp = side === 'team' ? premadeIndex(S.players.premades || [], (k) => k)[cellId] : null;
+  return (html ? `<div class="small muted ellipsis">${html}${premadeBadge(grp)}</div>` : '') + scoutHtml(P.scout);
 }
 
 function ensurePlayers(cs) {
@@ -684,14 +735,14 @@ function swapsHtml(cs) {
 
 function mineHtml(cs) {
   const me = cs.team.find((p) => p.isMe) || {};
-  const id = (cs.pick && cs.pick.championId) || me.intent;
+  const id = (cs.pick && cs.pick.championId) || me.intent || (cs.mode !== 'sr' && me.championId);
   if (!id) return '';
   const role = me.position || S.draft.role;
   const mrank = S.mineRank || 'master_plus';
-  const key = `${id}:${role}:${mrank}`;
+  const key = `${id}:${role}:${mrank}:${cs.mode}`;
   if (!S.mine || S.mine.key !== key) {
     S.mine = { key, build: null, err: null };
-    api(`/build/${id}?role=${role}&rank=${mrank}`)
+    api(`/build/${id}?role=${cs.mode === 'sr' ? role : cs.mode}&rank=${mrank}&mode=${cs.mode || 'sr'}`)
       .then((b) => { if (S.mine && S.mine.key === key) S.mine.build = b; })
       .catch((e) => { if (S.mine && S.mine.key === key) S.mine.err = e.message; })
       .finally(() => { if (S.tab === 'draft') renderDraft(); });
@@ -707,14 +758,14 @@ function mineHtml(cs) {
         ${S.custom[id] ? `<div class="small gold-t mt">Tienes una página propia para ${esc(champName(id))}: «${esc(S.custom[id].name.replace(/^LoL Mobile: /, ''))}»</div>` : ''}
         <div class="btns mt">
           ${S.custom[id] ? `<button class="btn gold" data-act="apply-custom" data-id="${id}">Poner mi página</button>` : ''}
-          <button class="btn ${S.custom[id] ? '' : 'gold'}" data-act="apply-runes" data-id="${id}" data-role="${b.role}" data-rank="${b.rank}">Poner runas</button>
+          <button class="btn ${S.custom[id] && cs.mode === 'sr' ? '' : 'gold'}" data-act="apply-runes" data-id="${id}" data-role="${b.role}" data-rank="${b.rank}" data-mode="${b.mode || 'sr'}">Poner runas${b.mode && b.mode !== 'sr' ? ' de ' + (b.mode === 'aram' ? 'ARAM' : 'Arena') : ''}</button>
           <button class="btn ghost" data-act="rune-edit" data-id="${id}" data-src="mine">Editar runas</button>
         </div>
         <div class="sep"></div>
         <div class="row between"><span class="small muted">Tus hechizos</span>
           <button class="btn sm" data-act="apply-spells" data-a="${b.spells[0] || ''}" data-b="${b.spells[1] || ''}" ${b.spells.length === 2 ? '' : 'disabled'}>Recomendados ${b.spells.map(spellIco).join('')}</button></div>
         <div class="mt">${spellsHtml(me)}</div>`;
-  const rk = ['master_plus', S.meta.settings.rank].filter((v, i, a) => a.indexOf(v) === i);
+  const rk = cs.mode === 'sr' ? ['master_plus', S.meta.settings.rank].filter((v, i, a) => a.indexOf(v) === i) : [];
   return `<div class="card"><div class="row between wrap"><h3 style="margin:0">Tu build ${cs.pick && cs.pick.completed ? '' : '<small>(campeón mostrado)</small>'}</h3>
     <div class="chips">${rk.length > 1 ? rk.map((r) => `<button class="chip ${mrank === r ? 'on' : ''}" data-act="mine-rank" data-rank="${r}">${esc(rankLabel(r).replace(' (top jugadores)', ''))}</button>`).join('') : ''}</div></div><div class="mt">${body}</div></div>`;
 }
@@ -1003,14 +1054,14 @@ function treeHtml(treeId, selected, isPrimary) {
   </div>`;
 }
 
-async function applyRunesUI(championId, role, rank, replacePageId, page) {
+async function applyRunesUI(championId, role, rank, replacePageId, page, mode) {
   try {
-    const r = await api('/runes/apply', { method: 'POST', body: { championId: Number(championId), role, rank, replacePageId, page } });
+    const r = await api('/runes/apply', { method: 'POST', body: { championId: Number(championId), role, rank, replacePageId, page, mode } });
     closeModal();
     toast(`Runas listas en el cliente: ${r.name}${r.replaced && !/^LoL Mobile/.test(r.replaced) ? ` (reemplazó «${r.replaced}»)` : ''}`);
   } catch (e) {
     if (e.code === 'NO_SLOT') {
-      S.pendingRunes = { championId, role, rank, page };
+      S.pendingRunes = { championId, role, rank, page, mode };
       openModal(`
         <h3 class="gold-t" style="margin:0 0 6px">No hay espacio para otra página</h3>
         <p class="small muted">Elige qué página reemplazar. A partir de ahora la app reutilizará esa misma página y no tocará las demás.</p>
@@ -1027,8 +1078,9 @@ async function applyRunesUI(championId, role, rank, replacePageId, page) {
 // ---------------------------------------------------------------------------
 
 function renderMatches() {
-  mount('matches', `<div class="row between" style="margin-bottom:10px"><h3 class="gold-t" style="margin:0;font-size:13px;letter-spacing:.8px">HISTORIAL</h3><button class="btn sm" data-act="matches-refresh">Actualizar</button></div><div id="m-list"></div>`);
+  mount('matches', `<div class="row between" style="margin-bottom:10px"><h3 class="gold-t" style="margin:0;font-size:13px;letter-spacing:.8px">HISTORIAL</h3><button class="btn sm" data-act="matches-refresh">Actualizar</button></div><div id="m-ana"></div><div id="m-list"></div>`);
   if (S.matches === null && !S.matchesLoading && S.live.connected) loadMatches();
+  if (S.live.connected) patch('m-ana', analysisHtml());
   if (!S.live.connected) { patch('m-list', '<div class="empty">Abre League of Legends en tu PC para ver tus partidas.</div>'); return; }
   if (S.matchesErr) { patch('m-list', `<div class="empty bad-t">${esc(S.matchesErr)}</div>`); return; }
   if (!S.matches) { patch('m-list', '<div class="skel" style="height:60px"></div>'.repeat(5)); return; }
@@ -1064,6 +1116,66 @@ function renderMatches() {
   }).join(''));
 }
 
+// ---- Análisis de tus últimas partidas ----
+const GRADE_CLS = { A: 'good-t', B: 'blue-t', C: 'warn-t', D: 'bad-t' };
+const fmtMetric = (k, v) => (k === 'kp' || k === 'dmg' ? `${Math.round(v * 100)}%` : k === 'dpm' ? `${(v * 10).toFixed(1)}/10min` : v.toFixed(k === 'vpm' ? 2 : 1));
+
+function loadAnalysis() {
+  S.analysis = 'loading';
+  S.analysisErr = null;
+  api('/analysis', { timeout: 90000 })
+    .then((a) => { S.analysis = a; })
+    .catch((e) => { S.analysis = null; S.analysisErr = e.message; })
+    .finally(() => { if (S.tab === 'matches') render(); });
+}
+
+function analysisHtml() {
+  if (S.analysis === null && !S.analysisErr) loadAnalysis();
+  if (S.analysisErr) return `<div class="card"><div class="small bad-t">${esc(S.analysisErr)}</div><button class="btn sm mt" data-act="analysis-reload">Reintentar</button></div>`;
+  if (!S.analysis || S.analysis === 'loading') return '<div class="card"><h3>Análisis</h3><div class="small muted">Revisando tus últimas 20 partidas…</div><div class="skel"></div></div>';
+  const a = S.analysis.summary;
+  if (!a.games) return '';
+  const areas = a.areas.map((x) => `
+    <div class="area"><span>${esc(x.label)}</span><span class="small muted">${fmtMetric(x.key, x.value)} / ${fmtMetric(x.key, x.bench)}</span><b class="${GRADE_CLS[x.grade]}">${x.grade}</b></div>`).join('');
+  const tr = a.trend;
+  const trend = tr ? `<div class="small mt">${tr.recentScore >= tr.olderScore + 3 ? '📈 Vas mejorando' : tr.recentScore <= tr.olderScore - 3 ? '📉 Tus últimas partidas fueron peores' : '➡️ Vas estable'}: nota ${Math.round(tr.recentScore)} en las últimas 5 contra ${Math.round(tr.olderScore)} antes.</div>` : '';
+  const champRow = (c) => `<div class="row" style="gap:8px;padding:4px 0">${champIco(c.championId, 'sm')}<div class="grow"><b>${esc(champName(c.championId))}</b>
+    <div class="small muted">${c.games} partidas · <span class="${c.winrate >= 0.5 ? 'good-t' : 'bad-t'}">${Math.round(c.winrate * 100)}%</span> · KDA ${c.kda.toFixed(2)}</div></div></div>`;
+  return `
+    <div class="card">
+      <div class="row between"><h3 style="margin:0">Análisis <small>últimas ${a.games}</small></h3><span class="grade-big">${Math.round(a.avg.score)}</span></div>
+      <div class="stats3 mt">
+        <div class="stat"><b class="${a.winrate >= 0.5 ? 'good-t' : 'bad-t'}">${Math.round(a.winrate * 100)}%</b><span>${a.wins}V ${a.games - a.wins}D</span></div>
+        <div class="stat"><b>${a.kda.toFixed(2)}</b><span>KDA</span></div>
+        <div class="stat"><b>${a.avg.csm.toFixed(1)}</b><span>CS/min</span></div>
+      </div>
+      ${trend}
+      <div class="small muted mt">Tu nivel por área (tú / referencia de tu rol)</div>${areas}
+      <div class="small muted mt">Qué mejorar</div><ul class="reasons tips">${a.tips.map((t) => `<li class="b">${esc(t)}</li>`).join('')}</ul>
+      ${a.strong.length ? `<div class="small good-t mt">Lo haces bien: ${a.strong.map(esc).join(', ')}</div>` : ''}
+      ${a.champs.length ? `<details class="tipd"><summary>Tus campeones</summary>${a.champs.map(champRow).join('')}</details>` : ''}
+      ${a.roles.length ? `<div class="small muted mt">Roles: ${a.roles.map((r) => `${ROLE_LABEL[r.role] || r.role} ${r.games} (${Math.round(r.winrate * 100)}%)`).join(' · ')}</div>` : ''}
+    </div>`;
+}
+
+function gameAnalysisHtml(a) {
+  if (!a || a.error) return '';
+  const rows = Object.entries(a.grades).map(([k, x]) => `
+    <div class="area"><span>${esc(x.label)}</span><span class="small muted">${fmtMetric(k, x.value)} / ${fmtMetric(k, x.bench)}</span><b class="${GRADE_CLS[x.grade]}">${x.grade}</b></div>`).join('');
+  const o = a.opponent;
+  const vs = o ? `
+    <div class="small muted mt">Contra tu rival de línea (${esc(champName(o.championId))})</div>
+    <div class="vs">
+      ${[['CS', a.stats.cs, o.stats.cs], ['Oro', a.stats.gold, o.stats.gold], ['Daño', a.stats.dmg, o.stats.dmg], ['Visión', a.stats.vision, o.stats.vision], ['KDA', +a.stats.kda.toFixed(2), +o.stats.kda.toFixed(2)]]
+    .map(([l, m, t]) => `<div><span class="small muted">${l}</span><b class="${m >= t ? 'good-t' : 'bad-t'}">${num(m)}</b><span class="small muted">vs ${num(t)}</span></div>`).join('')}
+    </div>` : '';
+  return `<div class="card mt"><div class="row between"><h3 style="margin:0">Tu partida</h3>${a.score != null ? `<span class="grade-big">${a.score}</span>` : ''}</div>
+    ${rows}${vs}
+    ${a.good.length ? `<div class="small good-t mt">Bien: ${a.good.map(esc).join(', ')}</div>` : ''}
+    ${a.tips.length ? `<ul class="reasons tips">${a.tips.map((t) => `<li class="b">${esc(t)}</li>`).join('')}</ul>` : ''}
+    <div class="small muted">Puesto en tu equipo: daño #${a.teamRank.dmg}, oro #${a.teamRank.gold}, visión #${a.teamRank.vision}</div></div>`;
+}
+
 async function loadMatches() {
   S.matchesLoading = true;
   S.matchesErr = null;
@@ -1080,7 +1192,7 @@ async function loadMatches() {
 async function openMatch(id) {
   openModal('<div class="skel"></div><div class="skel"></div><div class="skel"></div>');
   try {
-    const g = await api(`/matches/${id}`);
+    const [g, ana] = await Promise.all([api(`/matches/${id}`), api(`/analysis/game/${id}`).catch(() => null)]);
     const team = (teamId) => g.players.filter((p) => p.teamId === teamId);
     const maxDmg = Math.max(1, ...g.players.map((p) => p.dmg));
     const row = (p) => `
@@ -1099,6 +1211,7 @@ async function openMatch(id) {
     };
     $('#sheet').innerHTML = `<div class="grab"></div>
       <div class="row between"><b>${esc(g.queue)}</b><span class="small muted">${mmss(g.duration)} · ${new Date(g.created).toLocaleString('es')}</span></div>
+      ${gameAnalysisHtml(ana)}
       ${block(100)}${block(200)}
       <button class="btn ghost block mt" data-act="close-modal">Cerrar</button>`;
   } catch (e) {
@@ -1232,7 +1345,8 @@ function runeEdPage() {
 // ---------------------------------------------------------------------------
 
 function openSpellPicker(slot, cur) {
-  const spells = Object.values(S.meta.spells).sort((a, b) => a.name.localeCompare(b.name, 'es'));
+const want = S.live.champSelect && S.live.champSelect.mode === 'aram' ? 'ARAM' : 'CLASSIC';
+  const spells = Object.values(S.meta.spells).filter((x) => !x.modes || x.modes.includes(want)).sort((a, b) => a.name.localeCompare(b.name, 'es'));
   S.spellPick = { slot, cur };
   openModal(`
     <div class="row between"><b>Hechizo ${slot === 1 ? 'D' : 'F'}</b><button class="btn sm ghost" data-act="close-modal">✕</button></div>
@@ -1267,6 +1381,80 @@ function loadGame(force) {
     .finally(() => { if (S.tab === 'draft') render(); });
 }
 
+// ---- Premades, rachas y maestría ----
+const PREMADE_COLORS = ['#e7a83b', '#4fb7ff', '#c77dff', '#3ecf8e'];
+/** { clave: número de grupo } */
+function premadeIndex(groups, toKey) {
+  const out = {};
+  groups.forEach((g, i) => g.keys.forEach((k) => { out[toKey(k)] = i; }));
+  return out;
+}
+function premadeBadge(i) {
+  if (i == null) return '';
+  return ` <span class="premade" style="--pc:${PREMADE_COLORS[i % PREMADE_COLORS.length]}" title="Juegan juntos">dúo</span>`;
+}
+function scoutHtml(sc) {
+  if (!sc) return '';
+  const bits = [];
+  if (sc.recent && sc.recent.games) bits.push(`<span class="muted">Últimas ${sc.recent.games}: ${Math.round((100 * sc.recent.wins) / sc.recent.games)}%</span>`);
+  if (sc.champ && sc.champ.games) bits.push(`<span class="muted">${sc.champ.games} con él</span>`);
+  if (sc.champ && sc.champ.mastery && sc.champ.mastery.points) bits.push(`<span class="muted">M${sc.champ.mastery.level} · ${num(Math.round(sc.champ.mastery.points / 1000))}k</span>`);
+  const tags = (sc.tags || []).map((t) => `<span class="tag ${t.good ? 'g' : t.bad ? 'b' : ''}">${esc(t.text)}</span>`).join('');
+  return `<div class="scout">${bits.join(' · ')}${tags ? `<div class="tags">${tags}</div>` : ''}</div>`;
+}
+
+// ---- Partida en vivo (marcador, timers, siguiente objeto y hechizos rivales) ----
+function liveHtml(ig) {
+  const now = gameNow() || ig.time;
+  const A = ig.teams.ally;
+  const E = ig.teams.enemy;
+  const diff = A.gold - E.gold;
+  const dragons = (list) => list.map((t) => `<i class="drag d-${esc(t)}" title="${esc(t)}"></i>`).join('');
+  const timers = ig.timers.map((t) => `
+    <div class="timer"><div><b>${esc(t.label)}</b>${t.info ? `<div class="small muted">${esc(t.info)}</div>` : ''}</div>
+      <span class="tt ${t.at - now <= 0 ? 'up' : ''}" data-obj-at="${t.at}" data-until="${t.until || ''}">${objText(t.at, t.until)}</span></div>`).join('');
+  const next = ig.next ? `
+    <div class="row mt nextitem"><img src="${esc(itemImg(ig.next.id))}" alt=""><div class="grow"><b>Siguiente: ${esc(ig.next.name)}</b>
+      <div class="small ${ig.next.missing ? 'muted' : 'good-t'}">${ig.next.missing ? `Te faltan ${num(ig.next.missing)} de oro (tienes ${num(ig.me.gold)})` : '¡Ya te alcanza!'}</div></div></div>` : '';
+
+  const row = (p) => {
+    const sp = p.side === 'enemy' ? p.spells.map((x, i) => {
+      if (!x) return '';
+      const key = `${p.name}:${i}`;
+      const end = S.cds[key] || 0;
+      const sx = S.meta.spells[x.id];
+      const left = end - now;
+      return `<button class="spcd ${left > 0 ? 'oncd' : ''}" data-act="cd" data-key="${esc(key)}" data-cd="${x.cd}">${sx ? `<img src="${esc(sx.img)}" alt="">` : ''}<span data-cd-end="${end}">${left > 0 ? Math.ceil(left) : ''}</span></button>`;
+    }).join('') : '';
+    return `<div class="sb ${p.me ? 'me' : ''} ${p.dead ? 'dead' : ''}">
+      <div class="sbc">${champIco(p.championId, 'sm')}<span class="lvl">${p.level}</span></div>
+      <div class="grow" style="min-width:0"><div class="row between"><b class="ellipsis">${esc(p.me ? 'Tú' : p.name)}</b><span class="kda">${p.k}/${p.d}/${p.a}</span></div>
+        <div class="row between"><div class="items mini">${p.items.slice(0, 7).map((id) => `<img src="${esc(itemImg(id))}" alt="">`).join('')}</div>
+        <span class="small muted">${p.cs} CS${p.dead ? ` · <b class="bad-t">muerto ${p.respawn}s</b>` : ''}</span></div></div>
+      ${sp ? `<div class="spells">${sp}</div>` : ''}</div>`;
+  };
+  const ally = ig.players.filter((p) => p.side === 'ally');
+  const enemy = ig.players.filter((p) => p.side === 'enemy');
+  return `
+    <div class="card live">
+      <div class="row between"><h3 style="margin:0">En vivo</h3><span class="clock sm" data-gclock>${mmss(now)}</span></div>
+      <div class="score mt">
+        <div><b class="blue-t">${A.kills}</b><span>asesinatos</span></div>
+        <div><b class="${diff >= 0 ? 'good-t' : 'bad-t'}">${diff >= 0 ? '+' : ''}${(diff / 1000).toFixed(1)}k</b><span>oro en objetos</span></div>
+        <div><b class="bad-t">${E.kills}</b><span>asesinatos</span></div>
+      </div>
+      <div class="row between small mt"><span>🏰 ${A.towers} · 🐉 ${A.dragons.length} ${dragons(A.dragons)} · 🪲 ${A.grubs}${A.barons ? ` · 👑 ${A.barons}` : ''}</span>
+        <span>${E.barons ? `👑 ${E.barons} · ` : ''}🪲 ${E.grubs} · ${dragons(E.dragons)} 🐉 ${E.dragons.length} · 🏰 ${E.towers}</span></div>
+      ${ig.soul ? `<div class="small mt ${ig.soul === 'ally' ? 'good-t' : 'bad-t'}">${ig.soul === 'ally' ? 'Tu equipo tiene el alma del dragón' : 'El rival tiene el alma del dragón'}</div>` : ''}
+      ${next}
+    </div>
+    <div class="card"><h3>Objetivos</h3>${timers}<div class="small muted mt">Tiempos aproximados según el parche actual.</div></div>
+    <div class="card"><h3>Marcador <small>toca un hechizo rival cuando lo use</small></h3>
+      <div class="small muted">Tu equipo</div>${ally.map(row).join('')}
+      <div class="small muted mt">Rivales</div>${enemy.map(row).join('')}
+    </div>`;
+}
+
 function playerLine(p) {
   const r = p.rank;
   const rk = r && r.tier ? `${TIERS[r.tier] || r.tier}${['MASTER', 'GRANDMASTER', 'CHALLENGER'].includes(r.tier) ? '' : ' ' + r.division}` : r ? 'Sin rango' : '';
@@ -1277,7 +1465,8 @@ function playerLine(p) {
 }
 
 function renderGame() {
-  mount('game', `<div id="g-body"></div>`);
+  mount('game', `<div id="g-live"></div><div id="g-body"></div>`);
+  patch('g-live', S.live.ingame ? liveHtml(S.live.ingame) : '');
   loadGame();
   const g = S.game;
   if (g.err) { patch('g-body', `<div class="card"><div class="bad-t">${esc(g.err)}</div><button class="btn mt" data-act="game-reload">Reintentar</button></div>`); return; }
@@ -1287,19 +1476,22 @@ function renderGame() {
   const head = `
     <div class="card">
       <div class="row between"><h3 style="margin:0">Tu partida</h3>
-        <div class="chips">${['master_plus', S.meta.settings.rank].filter((v, i, a) => a.indexOf(v) === i).map((r) => `<button class="chip ${S.gameRank === r ? 'on' : ''}" data-act="game-rank" data-rank="${r}">${esc(rankLabel(r).replace(' (top jugadores)', ''))}</button>`).join('')}</div></div>
-      <div class="row mt">${champIco(d.me.championId)}<b>vs</b>${d.laneOpponent ? champIco(d.laneOpponent) : '<div class="ph">?</div>'}
+        <div class="chips">${d.mode && d.mode !== 'sr' ? '' : ['master_plus', S.meta.settings.rank].filter((v, i, a) => a.indexOf(v) === i).map((r) => `<button class="chip ${S.gameRank === r ? 'on' : ''}" data-act="game-rank" data-rank="${r}">${esc(rankLabel(r).replace(' (top jugadores)', ''))}</button>`).join('')}</div></div>
+      <div class="row mt">${champIco(d.me.championId)}${d.mode === 'sr' || !d.mode ? `<b>vs</b>${d.laneOpponent ? champIco(d.laneOpponent) : '<div class="ph">?</div>'}` : ''}
         <div class="grow"><b>${esc(champName(d.me.championId))}</b> ${d.roleLabel ? `<span class="role">${esc(d.roleLabel)}</span>` : ''}
           ${d.matchup ? `<div class="small">Ganas el <b class="${d.matchup.winrate >= 0.5 ? 'good-t' : 'bad-t'}">${pct(d.matchup.winrate)}</b> contra ${esc(champName(d.laneOpponent))} <span class="muted">(${num(d.matchup.games)} partidas)</span></div>` : d.laneOpponent ? `<div class="small muted">Pocos datos contra ${esc(champName(d.laneOpponent))}</div>` : ''}
           ${d.me.champ ? `<div class="small muted">${pct(d.me.champ.winrate)} de victorias de ${esc(champName(d.me.championId))} en general</div>` : ''}</div></div>
     </div>`;
 
-  const team = (list, title, enemy) => `<div><h3 ${enemy ? 'style="text-align:right"' : ''}>${title}</h3>${list.map((p) => `
+  const groupOf = premadeIndex(d.premades || [], (k) => k);
+  const team = (list, title, keys) => `<div><h3>${title}</h3>${list.map((p, i) => `
     <div class="slot ${p.me ? 'me' : ''}">${champIco(p.championId)}<div class="grow" style="min-width:0">
-      <div class="nm ellipsis">${esc(p.name || champName(p.championId))}</div>
-      <div class="small muted ellipsis">${p.role ? `<span class="role">${ROLE_SHORT[p.role]}</span> ` : ''}${playerLine(p)}</div></div></div>`).join('')}</div>`;
-  const teams = `<div class="card"><div class="teams stack">${team([{ ...d.me, me: true, name: 'Tú' }, ...d.allies], 'Tu equipo')}${team(d.enemies, 'Rivales', true)}</div>
-    <div class="small muted mt">Rango Solo/Dúo, winrate de la temporada (partidas) y winrate de su campeón según u.gg.</div></div>`;
+      <div class="nm ellipsis">${esc(p.name || champName(p.championId))}${premadeBadge(groupOf[keys[i]])}</div>
+      <div class="small muted ellipsis">${p.role && ROLE_SHORT[p.role] ? `<span class="role">${ROLE_SHORT[p.role]}</span> ` : ''}${playerLine(p)}</div>
+      ${scoutHtml(p.scout)}</div></div>`).join('')}</div>`;
+  const allyList = [{ ...d.me, me: true, name: 'Tú' }, ...d.allies];
+  const teams = `<div class="card"><div class="teams stack">${team(allyList, 'Tu equipo', ['me', ...d.allies.map((_, i) => `a${i}`)])}${team(d.enemies, 'Rivales', d.enemies.map((_, i) => `e${i}`))}</div>
+    <div class="small muted mt">Rango Solo/Dúo, winrate de la temporada (partidas), winrate de su campeón y lo que muestran sus últimas 20 partidas. Los del mismo color jugaron juntos varias veces (dúo o premade).</div></div>`;
 
   const tips = d.tips;
   const tipList = (arr) => arr.map((t) => `<li class="${t.good ? 'g' : t.bad ? 'b' : ''}">${esc(t.text || t)}</li>`).join('');
@@ -1315,7 +1507,7 @@ function renderGame() {
   const b = d.build;
   const items = (ids) => (ids || []).filter(Boolean).map((id) => `<img src="${esc(itemImg(id))}" alt="${esc((S.meta.items[id] || {}).name || id)}" title="${esc((S.meta.items[id] || {}).name || '')}" data-act="item" data-id="${id}">`).join('');
   const buildHtml = b ? `
-    <div class="card"><h3>Build de ${esc(rankLabel(b.rank).replace(' (top jugadores)', ''))} <small>${pct(b.winrate)} · ${num(b.games)} partidas</small></h3>
+    <div class="card"><h3>Build ${b.mode && b.mode !== 'sr' ? 'de ' + (b.mode === 'aram' ? 'ARAM' : 'Arena') : 'de ' + esc(rankLabel(b.rank).replace(' (top jugadores)', ''))} <small>${pct(b.winrate)} · ${num(b.games)} partidas</small></h3>
       <div class="row">${runeMini(b)}<div class="grow small muted">${b.runes.primaryPerks.map((id) => (S.perk[id] || {}).name).filter(Boolean).join(' · ')}</div></div>
       <div class="small muted mt">Inicio</div><div class="items">${items(b.start)}</div>
       <div class="small muted mt">Objetos clave</div><div class="items">${items(b.core)}</div>
@@ -1447,8 +1639,17 @@ const ACTIONS = {
   'cs-lock': (d) => run(() => api('/champselect/lock', { method: 'POST', body: { championId: d.id ? Number(d.id) : 0, type: d.type || 'pick' } })),
   swap: (d) => run(() => api('/champselect/swap', { method: 'POST', body: { kind: d.kind, id: Number(d.id), op: d.op } })),
   'apply-spells': (d) => run(() => api('/champselect/spells', { method: 'POST', body: { spell1Id: Number(d.a), spell2Id: Number(d.b) } }), 'Hechizos cambiados'),
-  'apply-runes': (d) => applyRunesUI(d.id, d.role, d.rank),
-  'replace-page': (d) => { const p = S.pendingRunes; if (p) applyRunesUI(p.championId, p.role, p.rank, d.page, p.page); },
+  'apply-runes': (d) => applyRunesUI(d.id, d.role, d.rank, undefined, undefined, d.mode),
+  bench: (d) => run(() => api('/champselect/bench', { method: 'POST', body: { championId: Number(d.id) } }), `Tomaste a ${champName(Number(d.id))}`),
+  reroll: () => run(() => api('/champselect/reroll', { method: 'POST' })).then(() => { S.aramKey = ''; }),
+  cd: (d) => {
+    const now = gameNow();
+    if ((S.cds[d.key] || 0) > now) delete S.cds[d.key]; else S.cds[d.key] = now + Number(d.cd || 300);
+    patched.delete('g-live');
+    render();
+  },
+  'analysis-reload': () => { S.analysis = null; render(); },
+  'replace-page': (d) => { const p = S.pendingRunes; if (p) applyRunesUI(p.championId, p.role, p.rank, d.page, p.page, p.mode); },
   'apply-custom': (d) => {
     const pg = S.custom[d.id];
     if (pg) applyRunesUI(d.id, null, null, undefined, { ...pg, name: pg.name.replace(/^LoL Mobile: /, '') });
@@ -1573,7 +1774,7 @@ const ACTIONS = {
   }),
   rune: (d) => { const r = S.perk[d.id]; if (r) toast(`${r.name}: ${r.desc}`); },
 
-  'matches-refresh': () => { S.matches = null; render(); },
+  'matches-refresh': () => { S.matches = null; S.analysis = null; render(); },
   'match-open': (d) => openMatch(d.id),
 
   pick: (d) => { const p = S.picker; closeModal(); if (p) p.onPick(Number(d.id)); },

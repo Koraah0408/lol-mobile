@@ -19,7 +19,7 @@ const RANKS = {
 const DEFAULT_RANK = 'emerald_plus';
 
 const ROLES = ['top', 'jungle', 'mid', 'adc', 'support'];
-const ROLE_LABEL = { top: 'Top', jungle: 'Jungla', mid: 'Medio', adc: 'ADC', support: 'Soporte' };
+const ROLE_LABEL = { top: 'Top', jungle: 'Jungla', mid: 'Medio', adc: 'ADC', support: 'Soporte', aram: 'ARAM', arena: 'Arena' };
 const ROLE_ID = { jungle: '1', support: '2', adc: '3', top: '4', mid: '5' };
 const RANKING_ROLE = { top: 'top', jungle: 'jungle', mid: 'mid', adc: 'adc', support: 'supp' };
 
@@ -119,16 +119,31 @@ async function championRoles(rank) {
 
 // ---------- Build (runas, hechizos, objetos, habilidades) ----------
 
-async function overview(champId, rank) {
-  rank = rankOf(rank);
+// Modos: Grieta (clasificatoria), ARAM y Arena. ARAM y Arena solo tienen "todos los rangos".
+const QUEUE = { sr: 'ranked_solo_5x5', aram: 'normal_aram', arena: 'arena' };
+const modeOf = (m) => (QUEUE[m] ? m : 'sr');
+
+async function overview(champId, rank, mode) {
+  mode = modeOf(mode);
+  rank = mode === 'sr' ? rankOf(rank) : 'overall';
   const p = await patch();
-  return cached(`ugg_overview_${p}_${champId}_${rank}`, 6 * HOUR, async () => {
-    const { data } = await fetchUgg((pp) => `${BASE}/overview/${pp}/ranked_solo_5x5/${champId}/1.5.0.json`);
+  return cached(`ugg_overview_${p}_${champId}_${rank}${mode === 'sr' ? '' : '_' + mode}`, 6 * HOUR, async () => {
+    let got;
+    try {
+      got = await fetchUgg((pp) => `${BASE}/overview/${pp}/${QUEUE[mode]}/${champId}/1.5.0.json`);
+    } catch (e) {
+      if (mode === 'arena' && (e.status === 403 || e.status === 404)) {
+        throw Object.assign(new Error('Arena no está disponible en este parche: u.gg no tiene datos'), { status: 404 });
+      }
+      throw e;
+    }
+    const { data } = got;
     const byRank = data && data[REGION] && data[REGION][RANKS[rank].id];
     if (!byRank) throw formatError('overview');
     const out = {};
-    for (const role of ROLES) {
-      const d = byRank[ROLE_ID[role]] && byRank[ROLE_ID[role]][0];
+    const roleIds = mode === 'sr' ? ROLE_ID : { [mode]: Object.keys(byRank)[0] };
+    for (const role of Object.keys(roleIds)) {
+      const d = byRank[roleIds[role]] && byRank[roleIds[role]][0];
       if (!Array.isArray(d) || !Array.isArray(d[0]) || !Array.isArray(d[0][4])) continue;
       const total = Array.isArray(d[6]) ? { wins: d[6][0], games: d[6][1] } : { wins: 0, games: 0 };
       if (!total.games) continue;
@@ -156,9 +171,10 @@ async function overview(champId, rank) {
  * Build listo para mostrar y para mandar al cliente.
  * role: rol pedido; si no hay datos se usa el rol más jugado.
  */
-async function build(champId, role, rank) {
-  rank = rankOf(rank);
-  const [ov, trees, p] = await Promise.all([overview(champId, rank), dd.runes(), patch()]);
+async function build(champId, role, rank, mode) {
+  mode = modeOf(mode);
+  rank = mode === 'sr' ? rankOf(rank) : 'overall';
+  const [ov, trees, p] = await Promise.all([overview(champId, rank, mode), dd.runes(), patch()]);
   const roles = Object.keys(ov).sort((a, b) => ov[b].games - ov[a].games);
   if (!roles.length) throw Object.assign(new Error('No hay datos de este campeón en este parche'), { status: 404 });
   const useRole = ov[role] ? role : roles[0];
@@ -178,6 +194,7 @@ async function build(champId, role, rank) {
 
   return {
     championId: Number(champId),
+    mode,
     role: useRole,
     roles: roles.map((r) => ({ role: r, games: ov[r].games })),
     rank,
@@ -201,6 +218,19 @@ async function build(champId, role, rank) {
     options: b.options,
     skills: b.skills,
   };
+}
+
+/** Winrate de cada campeón en ARAM: { champId: [wins, games] } */
+async function aramRanking() {
+  const p = await patch();
+  return cached(`ugg_aram_ranking_${p}`, 6 * HOUR, async () => {
+    const { data } = await fetchUgg((pp) => `${BASE}/champion_ranking/world/${pp}/normal_aram/overall/1.5.0.json`);
+    const list = Array.isArray(data) && data[0] && data[0].none;
+    if (!Array.isArray(list)) throw formatError('champion_ranking ARAM');
+    const out = {};
+    for (const e of list) { const id = Number(e[0]); if (id > 0 && e[3] > 0) out[id] = [e[2], e[3]]; }
+    return out;
+  });
 }
 
 // ---------- Enfrentamientos y sinergias ----------
@@ -261,5 +291,5 @@ function sumGames(list) {
 
 module.exports = {
   RANKS, DEFAULT_RANK, ROLES, ROLE_LABEL, STAT_SHARDS, SHARD_ROWS,
-  patch, ranking, championRoles, overview, build, matchups, duos, counters,
+  patch, ranking, championRoles, overview, build, matchups, duos, counters, aramRanking, modeOf,
 };

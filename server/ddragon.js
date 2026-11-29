@@ -47,12 +47,13 @@ async function runes() {
 
 async function spells() {
   const v = await version();
-  return cached(`dd_spells_${v}_${LANG}`, 24 * 7 * HOUR, async () => {
+  return cached(`dd_spells3_${v}_${LANG}`, 24 * 7 * HOUR, async () => {
     const j = await fetchJson(`${CDN}/cdn/${v}/data/${LANG}/summoner.json`);
     const out = {};
     for (const s of Object.values(j.data)) {
-      if (!(s.modes || []).includes('CLASSIC')) continue;
-      out[s.key] = { id: Number(s.key), name: s.name, img: `${CDN}/cdn/${v}/img/spell/${s.image.full}` };
+      const modes = (s.modes || []).filter((m) => m === 'CLASSIC' || m === 'ARAM');
+      if (!modes.length) continue;
+      out[s.key] = { id: Number(s.key), idName: s.id, modes, cooldown: (s.cooldown || [])[0] || 0, name: s.name, img: `${CDN}/cdn/${v}/img/spell/${s.image.full}` };
     }
     return out;
   });

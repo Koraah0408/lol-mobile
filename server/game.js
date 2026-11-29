@@ -4,6 +4,7 @@
 const ugg = require('./ugg');
 const dd = require('./ddragon');
 const { damageType, isFrontline } = require('./recommend');
+const { scoutAll } = require('./scout');
 
 const { ROLES, ROLE_LABEL } = ugg;
 const pct = (x) => (x * 100).toFixed(1) + '%';
@@ -126,8 +127,17 @@ async function writtenTips({ me, myChamp, laneOpp, matchup, enemyChamps, comp })
  * Plan de partida. teams = { me: { championId, role }, allies: [...], enemies: [...] },
  * donde cada jugador puede traer puuid y name.
  */
-async function gamePlan(lcu, teams, rank) {
-  const [champs, ranking, items] = await Promise.all([dd.champions(), ugg.ranking(rank), dd.items()]);
+async function gamePlan(lcu, teams, rank, mode = 'sr') {
+  const sr = mode === 'sr';
+  const [champs, ranking, items, aram] = await Promise.all([
+    dd.champions(), ugg.ranking(rank), dd.items(), mode === 'aram' ? ugg.aramRanking().catch(() => ({})) : null,
+  ]);
+  // Winrate del campeón: en ARAM sale de su propia tier list; en Arena no hay datos por rol.
+  const champWr = (id, role) => {
+    if (sr) return champWinrate(ranking, id, role);
+    const e = aram && aram[id];
+    return e ? { role: mode, winrate: e[0] / e[1], games: e[1] } : null;
+  };
   const byId = Object.fromEntries(champs.map((c) => [c.id, c]));
   const me = teams.me;
   const myChamp = byId[me.championId];
@@ -136,7 +146,7 @@ async function gamePlan(lcu, teams, rank) {
   const decorate = async (p) => ({
     ...p,
     rank: p.puuid ? await playerRank(lcu, p.puuid) : null,
-    champ: champWinrate(ranking, p.championId, p.role),
+    champ: champWr(p.championId, p.role),
   });
   const [allies, enemies] = await Promise.all([
     Promise.all(teams.allies.map(decorate)),
@@ -145,9 +155,11 @@ async function gamePlan(lcu, teams, rank) {
 
   // Roles rivales: el cliente los da en partida; si no, se estiman con la tier list.
   const { inferRoles } = require('./recommend');
-  const roles = inferRoles(enemies.map((e) => ({ championId: e.championId, role: e.role })), ranking);
-  for (const e of enemies) e.role = e.role || roles[e.championId] || null;
-  const laneOppP = enemies.find((e) => e.role === me.role) || null;
+  if (sr) {
+    const roles = inferRoles(enemies.map((e) => ({ championId: e.championId, role: e.role })), ranking);
+    for (const e of enemies) e.role = e.role || roles[e.championId] || null;
+  }
+  const laneOppP = sr ? enemies.find((e) => e.role === me.role) || null : null;
   const laneOpp = laneOppP && byId[laneOppP.championId];
 
   let matchup = null;
@@ -159,21 +171,33 @@ async function gamePlan(lcu, teams, rank) {
     if (e && e[2]) matchup = { vs: laneOpp.id, winrate: e[1] / e[2], games: e[2] };
   }
 
-  const build = await ugg.build(me.championId, me.role, rank).catch(() => null);
+  const build = await ugg.build(me.championId, me.role, rank, mode).catch(() => null);
   const enemyChamps = enemies.map((e) => byId[e.championId]).filter(Boolean);
   const comp = adaptBuild(build || {}, myChamp, enemyChamps, items);
   const tips = await writtenTips({ me, myChamp, laneOpp, matchup, enemyChamps, comp });
 
+  // Racha, maestría y premades de los 10 jugadores.
+  const list = [
+    { key: 'me', puuid: me.puuid, championId: me.championId, team: 1 },
+    ...allies.map((p, i) => ({ key: `a${i}`, puuid: p.puuid, championId: p.championId, team: 1 })),
+    ...enemies.map((p, i) => ({ key: `e${i}`, puuid: p.puuid, championId: p.championId, team: 2 })),
+  ];
+  const sc = await scoutAll(lcu, list).catch(() => ({ players: {}, premades: [] }));
+  allies.forEach((p, i) => { p.scout = sc.players[`a${i}`] || null; });
+  enemies.forEach((p, i) => { p.scout = sc.players[`e${i}`] || null; });
+
   return {
-    me: { ...me, champ: champWinrate(ranking, me.championId, me.role), rank: me.puuid ? await playerRank(lcu, me.puuid) : null },
+    mode,
+    me: { ...me, champ: champWr(me.championId, me.role), rank: me.puuid ? await playerRank(lcu, me.puuid) : null, scout: sc.players.me || null },
     allies, enemies,
+    premades: sc.premades,
     laneOpponent: laneOpp ? laneOpp.id : null,
     matchup,
     build,
     adjust: comp.adjust,
     comp: { ad: comp.ad, ap: comp.ap, tanks: comp.tanks, healers: comp.healers },
     tips,
-    roleLabel: ROLE_LABEL[me.role] || '',
+    roleLabel: ROLE_LABEL[me.role] || (sr ? '' : ROLE_LABEL[mode]),
   };
 }
 

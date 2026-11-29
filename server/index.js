@@ -15,6 +15,9 @@ const ugg = require('./ugg');
 const dd = require('./ddragon');
 const { recommend } = require('./recommend');
 const game = require('./game');
+const analysis = require('./analysis');
+const { scoutAll } = require('./scout');
+const { LiveGame } = require('./livegame');
 const { DATA_DIR, isSea } = require('./paths');
 const { staticFiles } = require('./assets');
 const { RelayClient } = require('./relay-client');
@@ -109,6 +112,8 @@ const live = {
   search: null,
   readyCheck: null,
   champSelect: null,
+  mode: 'sr',
+  ingame: null,
   notice: null,
 };
 
@@ -134,6 +139,8 @@ async function refreshAll() {
   live.lobby = lobby;
   live.search = mapSearch(search);
   onReadyCheck(rc);
+  if (live.phase === 'InProgress') liveGame.start();
+  if (cs) live.mode = cs.mode;
 }
 
 lcu.on('connect', async () => {
@@ -163,6 +170,17 @@ async function handleEvent({ uri, eventType, data }) {
       if (live.phase !== 'ChampSelect') { live.champSelect = null; lastAuto = null; }
       if (live.phase !== 'Matchmaking' && live.phase !== 'ReadyCheck') live.search = null;
       if (['Lobby', 'None', 'EndOfGame'].includes(live.phase)) live.summoner = await C.summary(lcu).catch(() => live.summoner);
+      if (live.phase === 'InProgress') {
+        liveGame.start();
+        // El modo de la partida (por si se abrió la app a media partida).
+        lcu.get('/lol-gameflow/v1/session').then((g) => {
+          const q = g && g.gameData && g.gameData.queue && g.gameData.queue.id;
+          if (q) live.mode = C.modeOfQueue(q);
+        }).catch(() => {});
+      } else {
+        liveGame.stop();
+      }
+      if (live.phase === 'EndOfGame') analysisCache.list = null;
       break;
     }
     case '/lol-matchmaking/v1/ready-check':
@@ -173,6 +191,7 @@ async function handleEvent({ uri, eventType, data }) {
       break;
     case '/lol-champ-select/v1/session':
       live.champSelect = gone ? null : C.simplifySession(data);
+      if (live.champSelect) live.mode = live.champSelect.mode;
       csAt = Date.now();
       if (live.champSelect) rememberDraft(live.champSelect);
       onChampSelect().catch(() => {});
@@ -211,16 +230,19 @@ function onReadyCheck(rc) {
 let lastAuto = null;
 async function onChampSelect() {
   const cs = live.champSelect;
-  if (!cs || !cs.pick || !cs.pick.completed || !cs.pick.championId) return;
+  if (!cs) return;
   const me = cs.team.find((p) => p.isMe);
-  const role = me && me.position;
-  const key = `${cs.pick.championId}:${role}`;
+  // En ARAM no hay turno de elección: tu campeón cambia con la banca o al volver a tirar.
+  const champ = cs.pick && cs.pick.completed ? cs.pick.championId : (cs.mode !== 'sr' && me && me.championId) || 0;
+  if (!champ) return;
+  const role = cs.mode === 'sr' ? me && me.position : cs.mode;
+  const key = `${champ}:${role}`;
   if (lastAuto === key) return;
   lastAuto = key;
   if (config.autoRunes) {
     try {
-      const custom = config.customRunes[cs.pick.championId];
-      const r = custom ? await C.applyRunes(lcu, custom) : await applyBuildRunes(cs.pick.championId, role);
+      const custom = cs.mode === 'sr' && config.customRunes[champ];
+      const r = custom ? await C.applyRunes(lcu, custom) : await applyBuildRunes(champ, role, undefined, undefined, cs.mode);
       notice(`Runas listas: ${r.name}`);
     } catch (e) {
       notice(e.code === 'NO_SLOT'
@@ -230,14 +252,14 @@ async function onChampSelect() {
   }
   if (config.autoSpells) {
     try {
-      const b = await ugg.build(cs.pick.championId, role, config.rank);
+      const b = await ugg.build(champ, role, config.rank, cs.mode);
       if (b.spells && b.spells.length === 2) await C.setSpells(lcu, b.spells[0], b.spells[1]);
     } catch { /* los hechizos son opcionales */ }
   }
 }
 
-async function applyBuildRunes(championId, role, replacePageId, rank) {
-  const [b, champs] = await Promise.all([ugg.build(championId, role, rank || config.rank), dd.champions()]);
+async function applyBuildRunes(championId, role, replacePageId, rank, mode) {
+  const [b, champs] = await Promise.all([ugg.build(championId, role, rank || config.rank, mode), dd.champions()]);
   if (!b.runes.valid) throw C.fail('u.gg no tiene una página de runas completa para este campeón');
   const champ = champs.find((c) => c.id === Number(championId));
   return C.applyRunes(lcu, {
@@ -264,6 +286,7 @@ function rememberDraft(cs) {
   const myChamp = (cs.pick && cs.pick.championId) || me.championId || me.intent;
   if (!myChamp) return;
   lastDraft = {
+    mode: cs.mode || 'sr',
     me: { championId: myChamp, role: me.position || lobbyRole || null, puuid: me.puuid, name: me.name },
     allies: cs.team.filter((p) => !p.isMe && p.championId).map((p) => ({ championId: p.championId, role: p.position, puuid: p.puuid, name: p.name })),
     enemies: cs.enemies.filter((p) => p.championId).map((p) => ({ championId: p.championId, role: p.position })),
@@ -294,7 +317,7 @@ async function bestPick(cs) {
 
 async function autoTick() {
   const cs = live.champSelect;
-  if (!cs || auto.busy || !lcu.connected) return;
+  if (!cs || auto.busy || !lcu.connected || cs.mode !== 'sr') return;
   auto.busy = true;
   try {
     // ---- Baneo ----
@@ -366,6 +389,18 @@ async function champLabel(id) {
 }
 
 setInterval(() => { if (live.champSelect && (config.autoPick || config.autoBan)) autoTick().catch(() => {}); }, 1000).unref();
+
+// ---------- Partida en vivo (Live Client Data API) ----------
+
+const liveGame = new LiveGame({
+  source: MOCK ? () => lcu.liveClient() : undefined,
+  buildFor: (championId) => {
+    const mode = live.mode || 'sr';
+    const role = mode === 'sr' ? (lastDraft && lastDraft.me.championId === championId && lastDraft.me.role) || lobbyRole : mode;
+    return ugg.build(championId, role, config.rank, mode);
+  },
+});
+liveGame.on('update', (state) => { live.ingame = state; broadcast(); });
 
 // ---------- Notificación push (opcional, con ntfy.sh) ----------
 
@@ -570,7 +605,7 @@ app.post('/api/champselect/swap', h(async (req) => {
 
 app.get('/api/owned', h(async () => ownedChampions()));
 
-app.get('/api/build/:id', h(async (req) => ugg.build(champId(req.params.id), req.query.role, req.query.rank || config.rank)));
+app.get('/api/build/:id', h(async (req) => ugg.build(champId(req.params.id), req.query.role, req.query.rank || config.rank, ugg.modeOf(req.query.mode))));
 app.get('/api/counters/:id', h(async (req) => ugg.counters(champId(req.params.id), req.query.role, req.query.rank || config.rank)));
 app.get('/api/matchup/:id/:vs', h(async (req) => {
   const id = champId(req.params.id);
@@ -591,7 +626,7 @@ app.post('/api/runes/apply', h(async (req) => {
   needClient();
   const r = req.body.page
     ? await C.applyRunes(lcu, C.validatePage(req.body.page, await dd.runes(), ugg.SHARD_ROWS), req.body.replacePageId)
-    : await applyBuildRunes(champId(req.body.championId), req.body.role, req.body.replacePageId, req.body.rank);
+    : await applyBuildRunes(champId(req.body.championId), req.body.role, req.body.replacePageId, req.body.rank, ugg.modeOf(req.body.mode));
   if (live.champSelect && live.champSelect.pick) lastAuto = `${live.champSelect.pick.championId}:${(live.champSelect.team.find((p) => p.isMe) || {}).position}`;
   return r;
 }));
@@ -615,13 +650,23 @@ app.get('/api/players', h(async () => {
   const cs = live.champSelect;
   if (!cs) return { team: [], enemies: [] };
   const rk = await ugg.ranking(config.rank);
+  const aram = cs.mode === 'aram' ? await ugg.aramRanking().catch(() => ({})) : null;
+  const wr = (id, pos) => {
+    if (cs.mode === 'sr') return game.champWinrate(rk, id, pos);
+    const e = aram && aram[id];
+    return e ? { role: cs.mode, winrate: e[0] / e[1], games: e[1] } : null;
+  };
+  // Racha, maestría y premades de tu equipo (los rivales están ocultos hasta la partida).
+  const sc = await scoutAll(lcu, cs.team.map((p) => ({ key: String(p.cellId), puuid: p.puuid, championId: p.championId || p.intent, team: 1 })))
+    .catch(() => ({ players: {}, premades: [] }));
   const team = await Promise.all(cs.team.map(async (p) => ({
     cellId: p.cellId,
     rank: p.puuid ? await game.playerRank(lcu, p.puuid) : null,
-    champ: game.champWinrate(rk, p.championId || p.intent, p.position),
+    champ: wr(p.championId || p.intent, p.position),
+    scout: sc.players[String(p.cellId)] || null,
   })));
-  const enemies = cs.enemies.map((p) => ({ cellId: p.cellId, champ: game.champWinrate(rk, p.championId, p.position) }));
-  return { team, enemies };
+  const enemies = cs.enemies.map((p) => ({ cellId: p.cellId, champ: wr(p.championId, p.position) }));
+  return { team, enemies, premades: sc.premades.map((g) => ({ ...g, keys: g.keys.map(Number) })) };
 }));
 
 // Plan para la partida: rangos, winrates, consejos y build contra el equipo rival.
@@ -634,13 +679,56 @@ app.get('/api/game', h(async (req) => {
       lcu.get('/lol-gameflow/v1/session'), lcu.get('/lol-summoner/v1/current-summoner'),
     ]);
     teams = game.teamsFromGameflow(session, me && me.puuid);
+    const q = session && session.gameData && session.gameData.queue && session.gameData.queue.id;
+    if (teams && q) { teams.mode = C.modeOfQueue(q); live.mode = teams.mode; }
     if (teams && lastDraft && !teams.me.role) teams.me.role = lastDraft.me.role;
   }
   if (!teams && live.champSelect) rememberDraft(live.champSelect);
   if (!teams) teams = lastDraft;
   if (!teams) throw C.fail('Todavía no hay partida: aparece cuando eliges campeón', 409);
-  if (!teams.me.role) teams.me.role = lobbyRole || 'mid';
-  return game.gamePlan(lcu, teams, rank);
+  const mode = (teams.mode || live.mode || 'sr');
+  if (!teams.me.role) teams.me.role = mode === 'sr' ? lobbyRole || 'mid' : mode;
+  if (mode !== 'sr') teams.me.role = mode;
+  return game.gamePlan(lcu, teams, rank, mode);
+}));
+
+// ---- ARAM: banca y volver a tirar ----
+app.post('/api/champselect/bench', h(async (req) => { needClient(); await C.benchSwap(lcu, champId(req.body.championId)); }));
+app.post('/api/champselect/reroll', h(async () => { needClient(); await C.reroll(lcu); }));
+
+/** ARAM: cuál conviene más entre tu campeón actual y los de la banca. */
+app.get('/api/aram', h(async () => {
+  needClient();
+  const cs = live.champSelect;
+  if (!cs) throw C.fail('No estás en selección de campeones', 409);
+  const [rk, champs, rerolls] = await Promise.all([ugg.aramRanking(), dd.champions(), C.rerollsLeft(lcu)]);
+  const byId = Object.fromEntries(champs.map((c) => [c.id, c]));
+  const me = cs.team.find((p) => p.isMe) || {};
+  const allies = cs.team.filter((p) => !p.isMe && p.championId).map((p) => byId[p.championId]).filter(Boolean);
+  const { damageType, isFrontline } = require('./recommend');
+  const ad = allies.filter((c) => damageType(c) === 'AD').length;
+  const ap = allies.filter((c) => damageType(c) === 'AP').length;
+  const front = allies.filter(isFrontline).length;
+  const all = Object.values(rk);
+  const avg = all.reduce((s, [w]) => s + w, 0) / Math.max(1, all.reduce((s, [, g]) => s + g, 0));
+  const score = (id) => {
+    const [w, g] = rk[id] || [0, 0];
+    const wr = (w + 400 * avg) / (g + 400);
+    const c = byId[id];
+    const reasons = [{ good: wr >= avg, text: g ? `${(100 * w / g).toFixed(1)}% de victorias en ARAM (${g.toLocaleString('es')} partidas)` : 'Sin datos en ARAM' }];
+    let bonus = 0;
+    if (c && allies.length >= 2) {
+      if (ap === 0 && damageType(c) === 'AP') { bonus += 1; reasons.push({ good: true, text: 'Tu equipo no tiene daño mágico' }); }
+      if (ad === 0 && damageType(c) === 'AD') { bonus += 1; reasons.push({ good: true, text: 'Tu equipo no tiene daño físico' }); }
+      if (front === 0 && isFrontline(c)) { bonus += 1; reasons.push({ good: true, text: 'Aporta línea frontal' }); }
+    }
+    return { id, score: (wr - avg) * 100 + bonus, winrate: g ? w / g : null, games: g, reasons };
+  };
+  const list = [];
+  if (me.championId) list.push({ ...score(me.championId), current: true });
+  for (const id of cs.bench || []) list.push({ ...score(id), bench: true });
+  list.sort((a, b) => b.score - a.score);
+  return { list, rerolls, best: list[0] ? list[0].id : null };
 }));
 
 app.post('/api/recommend', h(async (req) => {
@@ -669,6 +757,31 @@ app.post('/api/recommend', h(async (req) => {
 
 app.get('/api/matches', h(async (req) => { needClient(); return C.matches(lcu, req.query.count); }));
 app.get('/api/matches/:id', h(async (req) => { needClient(); return C.matchDetail(lcu, req.params.id); }));
+
+const analysisCache = { games: new Map(), list: null, at: 0 };
+async function analyzed(gameId) {
+  const hit = analysisCache.games.get(String(gameId));
+  if (hit) return hit;
+  const a = analysis.analyzeGame(await C.matchDetail(lcu, gameId));
+  analysisCache.games.set(String(gameId), a);
+  return a;
+}
+app.get('/api/analysis/game/:id', h(async (req) => { needClient(); return analyzed(Number(req.params.id)); }));
+app.get('/api/analysis', h(async () => {
+  needClient();
+  if (analysisCache.list && Date.now() - analysisCache.at < 5 * 60 * 1000) return analysisCache.list;
+  const list = await C.matches(lcu, 20);
+  const games = [];
+  for (const g of list) {
+    // De a una para no saturar el cliente.
+    const a = await analyzed(g.gameId).catch(() => null);
+    if (a) games.push(a);
+  }
+  const out = { summary: analysis.summarize(games), games: games.map((a) => ({ gameId: a.gameId, championId: a.championId, win: a.win, remake: a.remake, score: a.score, role: a.role, created: a.created })) };
+  analysisCache.list = out;
+  analysisCache.at = Date.now();
+  return out;
+}));
 
 app.post('/api/notify/test', h(async () => {
   if (!config.ntfyTopic) throw C.fail('Primero escribe un tema de ntfy en Ajustes');

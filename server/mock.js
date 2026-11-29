@@ -11,6 +11,8 @@ const ALLIES = [
 ];
 const ENEMIES = [86, 121, 238, 51, 89]; // Garen, Kha'Zix, Zed, Caitlyn, Leona
 const ME = 2;
+const QUEUE = Number(process.env.LOLM_MOCK_QUEUE) || 420;
+const ARAM_POOL = [1, 22, 25, 51, 53, 81, 99, 103, 110, 115, 126, 133, 145, 202, 221, 222, 236, 268, 360, 498, 518, 526, 711, 777, 901];
 
 class MockLCU extends EventEmitter {
   constructor() {
@@ -52,7 +54,7 @@ class MockLCU extends EventEmitter {
     };
     return {
       canStartActivity: true,
-      gameConfig: { queueId: 420, showPositionSelector: true },
+      gameConfig: { queueId: QUEUE, showPositionSelector: QUEUE === 420 },
       localMember: member,
       members: [member],
     };
@@ -124,6 +126,7 @@ class MockLCU extends EventEmitter {
 
   // ---- selección de campeones ----
   _startChampSelect() {
+    if (QUEUE === 450) return this._startAram();
     let id = 1;
     const action = (actorCellId, type, ally = true) => ({
       id: id++, actorCellId, type, championId: 0, completed: false, isInProgress: false, isAllyAction: ally,
@@ -154,6 +157,41 @@ class MockLCU extends EventEmitter {
     this.step = 0;
     this._setPhase('ChampSelect');
     this._beginStep();
+  }
+
+  // ARAM: cada uno recibe un campeón al azar, hay banca y se puede volver a tirar.
+  _startAram() {
+    const pool = ARAM_POOL.slice().sort(() => Math.random() - 0.5);
+    const myTeam = [0, 1, 2, 3, 4].map((cell) => ({
+      cellId: cell, assignedPosition: '', gameName: cell === ME ? 'Invocador' : `Aliado ${cell + 1}`,
+      puuid: cell === ME ? 'mock' : `ally${cell}`, championId: pool.pop(), championPickIntent: 0, spell1Id: 4, spell2Id: 32,
+    }));
+    this.aramPool = pool;
+    this.rerolls = 2;
+    this.session = {
+      localPlayerCellId: ME, queueId: QUEUE, myTeam, theirTeam: [0, 1, 2, 3, 4].map((i) => ({ cellId: 5 + i, championId: 0 })),
+      actions: [], bans: { myTeamBans: [], theirTeamBans: [] },
+      benchEnabled: true, benchChampions: [pool.pop(), pool.pop()].map((championId) => ({ championId, isPriority: false })),
+      timer: { phase: 'BAN_PICK', adjustedTimeLeftInPhase: 40000, totalTimeInPhase: 40000 },
+      trades: [], pickOrderSwaps: [], positionSwaps: [],
+    };
+    this.phaseEnds = Date.now() + 40000;
+    this.step = 99;
+    this._setPhase('ChampSelect');
+    this._push();
+    // Un aliado vuelve a tirar y deja su campeón en la banca.
+    this._later(6000, () => {
+      const s = this.session; if (!s) return;
+      const mate = s.myTeam[0];
+      s.benchChampions.push({ championId: mate.championId, isPriority: false });
+      mate.championId = this.aramPool.pop();
+      this._push();
+    });
+    this._later(40000, () => {
+      const s = this.session; if (!s) return;
+      s.theirTeam.forEach((p) => { p.championId = this.aramPool.pop(); });
+      this._startGame();
+    });
   }
 
   _push() {
@@ -235,10 +273,51 @@ class MockLCU extends EventEmitter {
     void me;
     this.session = null;
     this._emit('/lol-champ-select/v1/session', null, 'Delete');
+    this.gameEnemies = s.theirTeam.map((p) => p.championId);
+    this.gameAllies = s.myTeam.map((p) => ({ championId: p.championId, name: p.gameName, me: p.cellId === ME, spells: [p.spell1Id, p.spell2Id] }));
     this._setPhase('GameStart');
-    this._later(2000, () => this._setPhase('InProgress'));
+    this._later(2000, () => { this.gameStart = Date.now(); this._setPhase('InProgress'); });
     this._later(90000, () => this._setPhase('EndOfGame'));
-    this._later(94000, () => { this.game = null; this._setPhase('Lobby'); });
+    this._later(94000, () => { this.game = null; this.gameStart = null; this._setPhase('Lobby'); });
+  }
+
+  /** Imitación de https://127.0.0.1:2999/liveclientdata/allgamedata (1 s real = 20 s de partida). */
+  async liveClient() {
+    if (!this.gameStart) throw new Error('sin partida');
+    const t = ((Date.now() - this.gameStart) / 1000) * 20;
+    const spellName = { 4: 'SummonerFlash', 14: 'SummonerDot', 12: 'SummonerTeleport', 11: 'SummonerSmite', 7: 'SummonerHeal', 3: 'SummonerExhaust', 32: 'SummonerSnowball', 21: 'SummonerBarrier', 6: 'SummonerHaste' };
+    const sp = (id) => ({ rawDisplayName: `GeneratedTip_SummonerSpell_${spellName[id] || 'SummonerFlash'}_DisplayName` });
+    const grow = (n) => Math.floor((n * t) / 600);
+    const pos = ['TOP', 'JUNGLE', 'MIDDLE', 'BOTTOM', 'UTILITY'];
+    const allies = this.gameAllies.map((p, i) => ({
+      championId: p.championId, riotIdGameName: p.me ? 'Invocador' : p.name, team: 'ORDER', position: pos[i], level: Math.min(18, 1 + grow(4)),
+      scores: { kills: grow(i % 3 + 1), deaths: grow((i + 1) % 2 + 1), assists: grow(2), creepScore: grow(i === 4 ? 6 : 70), wardScore: grow(8) },
+      items: [{ itemID: 1056 }, ...(t > 600 ? [{ itemID: 3020 }] : []), ...(t > 1000 ? [{ itemID: 6655 }] : [])],
+      isDead: Math.floor(t / 90) % 7 === i, respawnTimer: 14, summonerSpells: { summonerSpellOne: sp(p.spells[0]), summonerSpellTwo: sp(p.spells[1]) },
+    }));
+    const enemies = this.gameEnemies.map((c, i) => ({
+      championId: c, riotIdGameName: `Rival ${i + 1}`, team: 'CHAOS', position: pos[i], level: Math.min(18, 1 + grow(4)),
+      scores: { kills: grow((i + 1) % 3 + 1), deaths: grow(i % 2 + 1), assists: grow(2), creepScore: grow(i === 4 ? 6 : 65), wardScore: grow(7) },
+      items: [{ itemID: 1055 }, ...(t > 700 ? [{ itemID: 3006 }] : []), ...(t > 1100 ? [{ itemID: 3031 }] : [])],
+      isDead: false, respawnTimer: 0, summonerSpells: { summonerSpellOne: sp(4), summonerSpellTwo: sp(i === 1 ? 11 : 14) },
+    }));
+    const ev = [];
+    const add = (at, e) => { if (t >= at) ev.push({ EventTime: at, ...e }); };
+    add(0, { EventName: 'GameStart' });
+    add(370, { EventName: 'DragonKill', DragonType: 'Fire', KillerName: 'Aliado Jungla', Stolen: 'False' });
+    add(500, { EventName: 'HordeKill', KillerName: 'Rival 2' });
+    add(510, { EventName: 'HordeKill', KillerName: 'Rival 2' });
+    add(520, { EventName: 'HordeKill', KillerName: 'Rival 2' });
+    add(690, { EventName: 'DragonKill', DragonType: 'Water', KillerName: 'Rival 2', Stolen: 'False' });
+    add(840, { EventName: 'TurretKilled', TurretKilled: 'Turret_T2_L_03_A', KillerName: 'Aliado ADC' });
+    add(1010, { EventName: 'HeraldKill', KillerName: 'Aliado Jungla' });
+    add(1300, { EventName: 'InhibKilled', InhibKilled: 'Barracks_T2_L1', KillerName: 'Invocador' });
+    return {
+      activePlayer: { riotIdGameName: 'Invocador', currentGold: grow(300) % 3200, level: Math.min(18, 1 + grow(4)) },
+      allPlayers: [...allies, ...enemies],
+      events: { Events: ev },
+      gameData: { gameTime: t, gameMode: QUEUE === 450 ? 'ARAM' : 'CLASSIC' },
+    };
   }
 
   _myAction(id) {
@@ -324,6 +403,34 @@ class MockLCU extends EventEmitter {
       return res(204);
     }
 
+    if ((m = /^POST \/lol-champ-select\/v1\/session\/bench\/swap\/(\d+)$/.exec(route))) {
+      const s = this.session; const id = Number(m[1]);
+      const i = s && (s.benchChampions || []).findIndex((b) => b.championId === id);
+      if (!s || i < 0) return res(400, { message: 'No está en la banca' });
+      const me = s.myTeam.find((x) => x.cellId === ME);
+      s.benchChampions[i] = { championId: me.championId, isPriority: false };
+      me.championId = id;
+      this._push();
+      return res(204);
+    }
+    if (route === 'POST /lol-champ-select/v1/session/my-selection/reroll') {
+      const s = this.session;
+      if (!s || !this.rerolls) return res(400, { message: 'No te quedan rerolls' });
+      this.rerolls -= 1;
+      const me = s.myTeam.find((x) => x.cellId === ME);
+      s.benchChampions.push({ championId: me.championId, isPriority: false });
+      me.championId = this.aramPool.pop();
+      this._push();
+      return res(204);
+    }
+    if (route === 'GET /lol-summoner/v1/current-summoner/rerollPoints') return res(200, { numberOfRolls: this.rerolls || 0 });
+    if ((m = /^GET \/lol-match-history\/v1\/products\/lol\/([^/]+)\/matches$/.exec(route)) && m[1] !== 'current-summoner') {
+      return res(200, { games: { games: playerGames(decodeURIComponent(m[1])) } });
+    }
+    if ((m = /^GET \/lol-champion-mastery\/v1\/([^/]+)\/champion-mastery$/.exec(route))) {
+      const h = hash(decodeURIComponent(m[1]));
+      return res(200, [7, 103, 238, 266, 64, 222, 412, 86, 121, 51, 89].map((c, i) => ({ championId: c, championLevel: 1 + ((h + i) % 30), championPoints: ((h * (i + 3)) % 700) * 1000 })));
+    }
     if (route === 'GET /lol-perks/v1/pages') return res(200, this.pages);
     if (route === 'GET /lol-perks/v1/inventory') return res(200, { canAddCustomPage: this.pages.length < 3, ownedPageCount: 3 });
     if ((m = /^DELETE \/lol-perks\/v1\/pages\/(\d+)$/.exec(route))) {
@@ -354,6 +461,25 @@ class MockLCU extends EventEmitter {
   }
 }
 
+const hash = (str) => [...String(str)].reduce((a, c) => (a * 31 + c.charCodeAt(0)) >>> 0, 7);
+
+/** Historial de otro jugador: los aliados 0 y 1 juegan en dúo (comparten partidas). */
+function playerGames(puuid) {
+  const h = hash(puuid);
+  const duo = puuid === 'ally0' || puuid === 'ally1';
+  const champs = [266, 64, 222, 412, 86, 121, 238, 51, 89, 7, 103];
+  const main = champs[h % champs.length];
+  const now = Date.now();
+  return Array.from({ length: 20 }, (_, i) => ({
+    gameId: duo && i % 3 === 0 ? 50000 + i : 100000 + (h % 1000) * 100 + i,
+    queueId: 420, gameCreation: now - (i + 1) * 5 * 3600 * 1000, gameDuration: 1700,
+    participants: [{
+      championId: puuid === 'ally0' ? 266 : i % 3 === 0 ? main : champs[(h + i) % champs.length],
+      stats: { win: puuid === 'enemy2' ? i >= 4 : ((h >> i) & 1) === 1, kills: (h + i) % 9, deaths: (h + 2 * i) % 7, assists: (h + 3 * i) % 11 },
+    }],
+  }));
+}
+
 function makeGames() {
   const pool = [103, 238, 7, 4, 99, 61, 134, 112, 69, 268, 517, 245, 84, 157, 777, 266, 64, 222, 412, 86, 121, 51, 89, 25, 117, 497, 498, 21, 24, 75];
   const rnd = (n) => Math.floor(Math.random() * n);
@@ -365,6 +491,7 @@ function makeGames() {
     const duration = 1200 + rnd(1000);
     const participants = champs.map((c, j) => ({
       participantId: j + 1, teamId: j < 5 ? 100 : 200, championId: c, spell1Id: 4, spell2Id: j % 5 === 1 ? 11 : 14,
+      timeline: { lane: ['TOP', 'JUNGLE', 'MIDDLE', 'BOTTOM', 'BOTTOM'][j % 5], role: ['SOLO', 'NONE', 'SOLO', 'DUO_CARRY', 'DUO_SUPPORT'][j % 5] },
       stats: {
         win: (j < 5 ? 100 : 200) === winTeam, kills: rnd(14), deaths: rnd(10), assists: rnd(16),
         totalMinionsKilled: 80 + rnd(180), neutralMinionsKilled: rnd(30), goldEarned: 7000 + rnd(9000),
