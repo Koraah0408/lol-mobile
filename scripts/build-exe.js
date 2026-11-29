@@ -27,7 +27,12 @@ try {
 
 // 2. Archivos de la app web como recursos del ejecutable.
 const assets = {};
-for (const f of fs.readdirSync(path.join(ROOT, 'public'))) assets[`public/${f}`] = `public/${f}`;
+// Todos los archivos de public/ (incluidas subcarpetas, p. ej. fonts/).
+const walk = (dir) => fs.readdirSync(path.join(ROOT, dir), { withFileTypes: true }).forEach((e) => {
+  const rel = `${dir}/${e.name}`;
+  if (e.isDirectory()) walk(rel); else assets[rel] = rel;
+});
+walk('public');
 fs.writeFileSync(path.join(DIST, 'sea-config.json'), JSON.stringify({
   main: 'dist/agent.cjs',
   output: 'dist/sea-prep.blob',

@@ -26,8 +26,8 @@ class MockLCU extends EventEmitter {
     this.timers = [];
     this.nextPage = 10;
     this.pages = [
-      { id: 1, name: 'Mi página', isDeletable: true, current: true },
-      { id: 2, name: 'iTero Recommended Runes', isDeletable: true, current: false },
+      { id: 1, name: 'Mi página', isDeletable: true, current: true, primaryStyleId: 8100, subStyleId: 8200, selectedPerkIds: [8112, 8139, 8140, 8106, 8226, 8237, 5005, 5008, 5011] },
+      { id: 2, name: 'iTero Recommended Runes', isDeletable: true, current: false, primaryStyleId: 8000, subStyleId: 8400, selectedPerkIds: [8010, 9111, 9104, 8299, 8444, 8451, 5005, 5008, 5001] },
       { id: 3, name: 'Página de prueba', isDeletable: true, current: false },
     ];
     this.games = makeGames();

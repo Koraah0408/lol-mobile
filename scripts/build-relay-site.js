@@ -20,7 +20,7 @@ fs.writeFileSync(path.join(OUT, 'index.html'), landing);
 // App web (la misma del APK). pc.html es solo para la PC.
 for (const f of fs.readdirSync(path.join(ROOT, 'public'))) {
   if (f === 'pc.html' || f === 'config.js') continue;
-  fs.copyFileSync(path.join(ROOT, 'public', f), path.join(OUT, 'app', f));
+  fs.cpSync(path.join(ROOT, 'public', f), path.join(OUT, 'app', f), { recursive: true });
 }
 fs.writeFileSync(path.join(OUT, 'app', 'config.js'), 'window.LOLM_RELAY_URL = location.origin;\n');
 

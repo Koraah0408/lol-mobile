@@ -16,7 +16,7 @@ const TIERS = {
   DIAMOND: 'Diamante', MASTER: 'Maestro', GRANDMASTER: 'Gran Maestro', CHALLENGER: 'Retador',
 };
 const PHASES = {
-  None: 'Sin lobby', Lobby: 'En el lobby', Matchmaking: 'Buscando partida', ReadyCheck: '¡Partida encontrada!',
+  None: 'Sin lobby', Lobby: 'En el lobby', Matchmaking: 'Buscando partida', ReadyCheck: 'Partida encontrada',
   ChampSelect: 'Selección de campeones', GameStart: 'Cargando partida', InProgress: 'En partida',
   WaitingForStats: 'Esperando estadísticas', PreEndOfGame: 'Fin de la partida', EndOfGame: 'Fin de la partida',
   Reconnect: 'Reconectar a la partida', CheckedIntoTournament: 'Clash',
@@ -417,7 +417,7 @@ function alertUser() {
     notif.schedule({
       notifications: [{
         id: Math.floor(Date.now() % 2147483647),
-        title: '¡Partida encontrada!',
+        title: 'Partida encontrada',
         body: S.meta && S.meta.settings.autoAccept ? 'Se aceptará sola en unos segundos.' : 'Toca para aceptarla.',
       }],
     }).catch(() => {});
@@ -454,7 +454,7 @@ const gameNow = () => (S.live.ingame ? S.live.ingame.time + (Date.now() - S.inga
 function objText(at, until) {
   const now = gameNow();
   if (until && now > until) return 'Se fue';
-  return at - now <= 0 ? '¡Disponible!' : mmss(at - now);
+  return at - now <= 0 ? 'Disponible' : mmss(at - now);
 }
 
 setInterval(() => {
@@ -464,7 +464,7 @@ setInterval(() => {
     $$('[data-gclock]').forEach((el) => { el.textContent = mmss(now); });
     $$('[data-obj-at]').forEach((el) => {
       const t = objText(Number(el.dataset.objAt), Number(el.dataset.until) || 0);
-      if (el.textContent !== t) { el.textContent = t; el.classList.toggle('up', t === '¡Disponible!'); }
+      if (el.textContent !== t) { el.textContent = t; el.classList.toggle('up', t === 'Disponible'); }
     });
     $$('[data-cd-end]').forEach((el) => {
       const left = Number(el.dataset.cdEnd) - now;
@@ -511,80 +511,96 @@ function render() {
 // Inicio
 // ---------------------------------------------------------------------------
 
+function rankShort(q) {
+  if (!q) return 'Sin clasificar';
+  const apex = ['MASTER', 'GRANDMASTER', 'CHALLENGER'].includes(q.tier);
+  return `${TIERS[q.tier] || q.tier}${apex ? '' : ' ' + q.division} ${q.lp} LP`;
+}
+function rankRecord(q) {
+  if (!q) return '';
+  const g = q.wins + q.losses;
+  return g ? `${Math.round((100 * q.wins) / g)}% de victorias en ${g} partidas` : '';
+}
+
 function renderHome() {
-  mount('home', `<div id="h-profile"></div><div id="h-state"></div><div id="h-auto"></div><div id="h-roles"></div>`);
+  mount('home', `<div id="h-profile"></div><div id="h-state"></div><div id="h-roles"></div><div id="h-auto"></div>`);
   const L = S.live;
   const s = L.summoner;
 
   patch('h-profile', s ? `
-    <div class="card profile">
+    <div class="profile" style="padding:10px 2px 18px">
       <img src="${esc(profileIcon(s.icon))}" alt="">
       <div class="grow">
-        <div class="name ellipsis">${esc(s.name)} <span class="muted small">#${esc(s.tag)}</span></div>
-        <div class="small muted">Nivel ${s.level}</div>
-        <div class="small gold-t">Solo/Dúo: ${esc(rankText(s.solo))}</div>
-        ${s.flex ? `<div class="small muted">Flex: ${esc(rankText(s.flex))}</div>` : ''}
+        <div class="name ellipsis">${esc(s.name)} <span class="muted" style="font:500 16px var(--display)">#${esc(s.tag)}</span></div>
+        <div class="rank-t" style="font-weight:600;margin-top:3px">${esc(rankShort(s.solo))} <span class="muted" style="font-weight:400">en Solo/Dúo</span></div>
+        <div class="small muted">${esc(rankRecord(s.solo))}${s.flex ? `${s.solo ? '. ' : ''}Flex: ${esc(rankShort(s.flex))}` : ''}</div>
       </div>
     </div>` : '');
 
   let state;
   if (!S.wsUp) {
-    state = `<div class="muted">No hay conexión con el servidor de tu PC.</div>
-      <div class="big">Sin conexión</div>
-      <div class="small muted">Revisa que el programa siga abierto y que el celular esté en el mismo WiFi.</div>`;
+    state = `<div class="muted">Sin conexión con tu PC</div>
+      <div class="big">Reconectando…</div>
+      <div class="small muted">Revisa que LoL Mobile siga abierto en la PC y que tengas internet.</div>`;
   } else if (!L.connected) {
-    state = `<div class="big">Abre League of Legends</div>
-      <div class="small muted">En cuanto abras el cliente en tu PC, esto se conecta solo.</div>`;
+    state = `<div class="muted">Tu PC está conectada</div>
+      <div class="big">Abre League of Legends</div>
+      <div class="small muted">En cuanto abras el cliente, esto se actualiza solo.</div>`;
   } else if (L.phase === 'Matchmaking' || (L.search && L.phase !== 'ReadyCheck')) {
     state = `<div class="muted">Buscando partida</div>
       <div class="clock" data-clock="queue">${mmss(L.search ? L.search.time : 0)}</div>
       <div class="small muted">Tiempo estimado ${mmss(L.search ? L.search.estimated : 0)}</div>
       <button class="btn bad block mt" data-act="queue-stop">Cancelar búsqueda</button>`;
   } else if (L.phase === 'ReadyCheck') {
-    state = `<div class="big">¡Partida encontrada!</div>
+    state = `<div class="muted">Cola</div><div class="big">Partida encontrada</div>
       <div class="btns mt"><button class="btn good" data-act="accept">Aceptar</button><button class="btn ghost" data-act="decline">Rechazar</button></div>`;
   } else if (L.phase === 'ChampSelect') {
-    state = `<div class="big">Selección de campeones</div>
-      <button class="btn primary block mt" data-act="tab" data-tab="draft">Ir al draft</button>`;
+    state = `<div class="muted">En curso</div><div class="big">Selección de campeones</div>
+      <button class="btn primary block mt" data-act="tab" data-tab="draft">Abrir el draft</button>`;
+  } else if (IN_GAME.includes(L.phase)) {
+    state = `<div class="muted">En curso</div><div class="big">${esc(PHASES[L.phase] || L.phase)}</div>
+      <button class="btn primary block mt" data-act="tab" data-tab="draft">Ver la partida</button>`;
   } else if (L.phase === 'Lobby') {
-    state = `<div class="muted">Estás en el lobby</div>
+    const leader = !(L.lobby && !L.lobby.canStart);
+    state = `<div class="muted">En el lobby</div>
       <div class="big">Listo para jugar</div>
-      <button class="btn gold big mt" data-act="queue-start" ${L.lobby && !L.lobby.canStart ? 'disabled' : ''}>Buscar partida</button>
-      ${L.lobby && !L.lobby.canStart ? '<div class="small muted mt">Solo el líder del grupo puede iniciar la búsqueda.</div>' : ''}`;
+      <button class="btn gold big mt" data-act="queue-start" ${leader ? '' : 'disabled'}>Buscar partida</button>
+      ${leader ? '' : '<div class="small muted mt">Solo el líder del grupo puede buscar partida.</div>'}`;
   } else {
-    state = `<div class="big">${esc(PHASES[L.phase] || L.phase)}</div>
-      ${L.phase === 'None' ? '<div class="small muted">Crea un lobby en el cliente para buscar partida desde aquí.</div>' : ''}`;
+    state = `<div class="muted">Cliente abierto</div><div class="big">${esc(PHASES[L.phase] || L.phase)}</div>
+      ${L.phase === 'None' ? '<div class="small muted">Crea un lobby en el cliente y desde aquí podrás buscar partida.</div>' : ''}`;
   }
   patch('h-state', `<div class="card state">${state}</div>`);
 
-  const st = S.meta.settings;
-  patch('h-auto', `
-    <div class="card">
-      <h3>Automático</h3>
-      <label class="switch"><span>Aceptar partida sola<br><span class="small muted">Espera ${st.acceptDelay} s y acepta</span></span>
-        <input type="checkbox" data-setting="autoAccept" ${st.autoAccept ? 'checked' : ''}></label>
-      <label class="switch"><span>Poner runas al fijar campeón<br><span class="small muted">Tu página propia o las de ${esc(rankLabel(st.rank))}</span></span>
-        <input type="checkbox" data-setting="autoRunes" ${st.autoRunes ? 'checked' : ''}></label>
-      <label class="switch"><span>Elegir campeón solo<br><span class="small muted">${st.pickMode === 'pool' ? 'De tu champion pool' : 'El mejor para el draft'} · fija a los ${st.lockAt} s</span></span>
-        <input type="checkbox" data-setting="autoPick" ${st.autoPick ? 'checked' : ''}></label>
-      <label class="switch"><span>Banear solo<br><span class="small muted">${(st.banList || []).length ? (st.banList || []).slice(0, 3).map(champName).map(esc).join(', ') : 'El más fuerte de tu línea'}</span></span>
-        <input type="checkbox" data-setting="autoBan" ${st.autoBan ? 'checked' : ''}></label>
-      <button class="btn sm ghost block mt" data-act="tab" data-tab="settings">Configurar pool y baneos</button>
-    </div>`);
-
   const lb = L.lobby;
   if (L.connected && lb && lb.showRoles && ['Lobby', 'Matchmaking'].includes(L.phase)) {
-    const row = (slot, value, withFill) => `<div class="roles">${[...ROLES, ...(withFill ? ['fill'] : [])].map((r) => `
-      <button class="chip ${value === r ? 'on' : ''}" data-act="role" data-slot="${slot}" data-role="${r}" ${L.phase !== 'Lobby' ? 'disabled' : ''}>${ROLE_SHORT[r]}</button>`).join('')}</div>`;
+    const row = (slot, value) => `<div class="roles">${[...ROLES, 'fill'].map((r) => `
+      <button class="chip ${value === r ? 'on' : ''}" data-act="role" data-slot="${slot}" data-role="${r}" ${L.phase !== 'Lobby' ? 'disabled' : ''} aria-label="${ROLE_LABEL[r]}">${ROLE_SHORT[r]}</button>`).join('')}</div>`;
     patch('h-roles', `
       <div class="card">
-        <h3>Roles <small>${L.phase !== 'Lobby' ? '(cancela la búsqueda para cambiarlos)' : ''}</small></h3>
-        <div class="small muted">Principal</div>${row('first', lb.first, true)}
-        ${lb.first !== 'fill' ? `<div class="small muted mt">Secundario</div>${row('second', lb.second, true)}` : ''}
+        <h3>Roles${L.phase !== 'Lobby' ? ' <small>cancela la búsqueda para cambiarlos</small>' : ''}</h3>
+        <div class="small muted">Principal</div>${row('first', lb.first)}
+        ${lb.first !== 'fill' ? `<div class="small muted mt">Secundario</div>${row('second', lb.second)}` : ''}
       </div>`);
   } else {
     patch('h-roles', '');
   }
+
+  const st = S.meta.settings;
+  const bans = (st.banList || []).slice(0, 3).map(champName).map(esc).join(', ');
+  patch('h-auto', `
+    <div class="card">
+      <h3>Automático</h3>
+      <label class="switch"><span>Aceptar partida<br><span class="small muted">${st.acceptDelay ? `A los ${st.acceptDelay} s` : 'Al instante'}</span></span>
+        <input type="checkbox" data-setting="autoAccept" ${st.autoAccept ? 'checked' : ''}></label>
+      <label class="switch"><span>Poner runas al fijar<br><span class="small muted">Tu página o las de ${esc(rankLabel(st.rank).replace(' (top jugadores)', ''))}</span></span>
+        <input type="checkbox" data-setting="autoRunes" ${st.autoRunes ? 'checked' : ''}></label>
+      <label class="switch"><span>Elegir campeón<br><span class="small muted">${st.pickMode === 'pool' ? 'De tu champion pool' : 'El mejor para el draft'}, se fija a ${st.lockAt} s del final</span></span>
+        <input type="checkbox" data-setting="autoPick" ${st.autoPick ? 'checked' : ''}></label>
+      <label class="switch"><span>Banear<br><span class="small muted">${bans || 'El más fuerte de tu línea'}</span></span>
+        <input type="checkbox" data-setting="autoBan" ${st.autoBan ? 'checked' : ''}></label>
+      <button class="btn ghost block mt" data-act="tab" data-tab="settings">Ajustar pool, baneos y hechizos</button>
+    </div>`);
 }
 
 const rankLabel = (id) => ((S.meta.ranks.find((r) => r.id === id) || {}).label || id);
@@ -630,12 +646,12 @@ function aramHtml(cs) {
   const r = S.aram;
   const rows = r ? r.list.map((x, i) => `
     <div class="rec">${champIco(x.id)}<div class="grow">
-      <div class="row between"><b>${esc(champName(x.id))}${x.current ? ' <span class="small gold-t">(el tuyo)</span>' : ''}${i === 0 ? ' <span class="small good-t">★ mejor</span>' : ''}</b>
+      <div class="row between"><b>${esc(champName(x.id))}${x.current ? ' <span class="small gold-t">(el tuyo)</span>' : ''}${i === 0 ? '<span class="badge">La mejor</span>' : ''}</b>
         ${x.bench ? `<button class="btn sm good" data-act="bench" data-id="${x.id}">Tomar</button>` : ''}</div>
       <ul class="reasons">${x.reasons.map((y) => `<li class="${y.good ? 'g' : 'b'}">${esc(y.text)}</li>`).join('')}</ul></div></div>`).join('') : '<div class="skel"></div>';
   return `<div class="card turn mine" style="display:block">
     <div class="row between"><div><b style="font-size:18px">ARAM</b><div class="small muted">Te tocó ${esc(champName(me.championId))}</div></div><div class="t" data-clock="cs"></div></div>
-    <button class="btn block mt" data-act="reroll" ${r && r.rerolls === 0 ? 'disabled' : ''}>🎲 Volver a tirar${r && r.rerolls != null ? ` (${r.rerolls})` : ''}</button>
+    <button class="btn block mt" data-act="reroll" ${r && r.rerolls === 0 ? 'disabled' : ''}>Volver a tirar${r && r.rerolls != null ? ` (${r.rerolls})` : ''}</button>
     <div class="small muted mt">Tu campeón y la banca, de mejor a peor para esta partida:</div>${rows}
   </div>`;
 }
@@ -651,7 +667,7 @@ function turnHtml(cs) {
     const chosen = c.championId ? `<b class="gold-t">${esc(champName(c.championId))}</b>` : 'nadie todavía';
     return `
       <div class="card turn mine" style="display:block">
-        <div class="row between"><div><b style="font-size:18px">${isBan ? 'Te toca banear' : 'Te toca elegir'}</b>
+        <div class="row between"><div><b>${isBan ? 'Te toca banear' : 'Te toca elegir'}</b>
           <div class="small muted">Seleccionado: ${chosen}</div></div><div class="t" data-clock="cs"></div></div>
         <div class="btns mt">
           <button class="btn" data-act="cs-choose" data-type="${c.type}">${isBan ? 'Elegir baneo' : 'Elegir campeón'}</button>
@@ -691,23 +707,27 @@ function teamsHtml(cs) {
   const er = (S.rec && S.rec.enemyRoles) || {};
   const ally = cs.team.map((p) => {
     const id = p.championId || p.intent;
+    const who = p.isMe ? 'Tú' : esc(p.name || 'Aliado');
+    const champ = id ? esc(champName(id)) : p.picking ? 'Eligiendo…' : 'Sin elegir';
     return `<div class="slot ${p.isMe ? 'me' : ''} ${p.picking ? 'picking' : ''}">
       ${id ? champIco(id, p.championId ? '' : 'ghost') : '<div class="ph">?</div>'}
-      <div class="grow"><div class="nm ellipsis">${p.isMe ? 'Tú' : esc(p.name || 'Aliado')}</div>
-      <div class="small muted ellipsis">${p.position ? `<span class="role">${ROLE_SHORT[p.position]}</span> ` : ''}${id ? esc(champName(id)) : p.picking ? 'eligiendo…' : ''}</div>
-      ${pinfo(p.cellId, 'team')}</div>
+      <div class="grow">
+        <div class="row" style="gap:6px">${p.position ? `<span class="role">${ROLE_SHORT[p.position]}</span>` : ''}<span class="nm ellipsis">${champ}</span></div>
+        <div class="small muted ellipsis">${who}</div>
+        ${pinfo(p.cellId, 'team')}</div>
     </div>`;
   }).join('');
   const enemy = cs.enemies.map((p) => {
     const pos = p.position || er[p.championId];
-    return `<div class="slot ${p.picking ? 'picking' : ''}">
+    return `<div class="foe ${p.picking ? 'picking' : ''}">
       ${p.championId ? champIco(p.championId) : '<div class="ph">?</div>'}
-      <div class="grow"><div class="nm ellipsis">${p.championId ? esc(champName(p.championId)) : p.picking ? 'eligiendo…' : 'Rival'}</div>
-      <div class="small muted">${pos && p.championId ? `<span class="role">${ROLE_SHORT[pos]}</span>` : ''}</div>${pinfo(p.cellId, 'enemies')}</div>
+      <span class="small ellipsis">${p.championId ? esc(champName(p.championId)) : p.picking ? 'Eligiendo' : '—'}</span>
+      ${pos && p.championId ? `<span class="role">${ROLE_SHORT[pos]}</span>` : ''}
     </div>`;
   }).join('');
-  const bans = cs.bans.length ? `<div class="small muted mt">Baneos</div><div class="bans">${cs.bans.map((b) => `<img src="${esc(champImg(b.championId))}" alt="${esc(champName(b.championId))}">`).join('')}</div>` : '';
-  return `<div class="card"><div class="teams"><div><h3>Tu equipo</h3>${ally}</div><div class="enemy"><h3 style="text-align:right">Rivales</h3>${enemy}</div></div>${bans}</div>`;
+  const bans = cs.bans.length ? `<div class="row between mt"><span class="small muted">Baneos</span><div class="bans" style="margin:0">${cs.bans.map((b) => `<img src="${esc(champImg(b.championId))}" alt="${esc(champName(b.championId))}">`).join('')}</div></div>` : '';
+  return `<div class="card"><h3>Rivales</h3><div class="foes">${enemy}</div>${bans}</div>
+    <div class="card"><h3>Tu equipo</h3>${ally}</div>`;
 }
 
 function swapsHtml(cs) {
@@ -748,25 +768,28 @@ function mineHtml(cs) {
       .finally(() => { if (S.tab === 'draft') renderDraft(); });
   }
   const b = S.mine.build;
+  const sr = cs.mode === 'sr';
+  const pages = sr ? pagesOf(id) : [];
+  const modeName = b && b.mode && b.mode !== 'sr' ? (b.mode === 'aram' ? 'ARAM' : 'Arena') : '';
   const body = S.mine.err ? `<div class="small bad-t">${esc(S.mine.err)}</div>`
     : !b ? '<div class="skel"></div>'
       : `<div class="row">
           ${runeMini(b)}
-          <div class="grow small muted">${esc(champName(id))} ${ROLE_LABEL[b.role]} · ${pct(b.winrate)} en ${num(b.games)} partidas
-            <div>${b.runes.primaryPerks.map((x) => (S.perk[x] || {}).name).filter(Boolean).map(esc).join(' · ')}</div></div>
+          <div class="grow"><b>${b.runes.primaryPerks.map((x) => (S.perk[x] || {}).name).filter(Boolean).slice(0, 1).map(esc).join('')}</b>
+            <div class="small muted">${pct(b.winrate)} de victorias en ${num(b.games)} partidas${modeName ? ` de ${modeName}` : ''}</div></div>
         </div>
-        ${S.custom[id] ? `<div class="small gold-t mt">Tienes una página propia para ${esc(champName(id))}: «${esc(S.custom[id].name.replace(/^LoL Mobile: /, ''))}»</div>` : ''}
         <div class="btns mt">
-          ${S.custom[id] ? `<button class="btn gold" data-act="apply-custom" data-id="${id}">Poner mi página</button>` : ''}
-          <button class="btn ${S.custom[id] && cs.mode === 'sr' ? '' : 'gold'}" data-act="apply-runes" data-id="${id}" data-role="${b.role}" data-rank="${b.rank}" data-mode="${b.mode || 'sr'}">Poner runas${b.mode && b.mode !== 'sr' ? ' de ' + (b.mode === 'aram' ? 'ARAM' : 'Arena') : ''}</button>
-          <button class="btn ghost" data-act="rune-edit" data-id="${id}" data-src="mine">Editar runas</button>
+          <button class="btn ${pages.length ? '' : 'gold'}" data-act="apply-runes" data-id="${id}" data-role="${b.role}" data-rank="${b.rank}" data-mode="${b.mode || 'sr'}">Poner estas runas</button>
+          ${sr ? `<button class="btn ghost" data-act="rune-edit" data-id="${id}" data-src="mine">${pages.length ? 'Editar' : 'Personalizar'}</button>` : ''}
         </div>
+        ${pages.length ? `<div class="small muted mt">Tus páginas para ${esc(champName(id))}</div>
+          <div class="chips mt">${pages.map((p) => `<button class="chip ${p.default ? 'on' : ''}" data-act="page-use" data-champ="${id}" data-page="${esc(p.id)}">${esc(pageName(p))}</button>`).join('')}</div>` : ''}
         <div class="sep"></div>
-        <div class="row between"><span class="small muted">Tus hechizos</span>
-          <button class="btn sm" data-act="apply-spells" data-a="${b.spells[0] || ''}" data-b="${b.spells[1] || ''}" ${b.spells.length === 2 ? '' : 'disabled'}>Recomendados ${b.spells.map(spellIco).join('')}</button></div>
+        <div class="row between"><b>Hechizos</b>
+          <button class="btn sm ghost" data-act="apply-spells" data-a="${b.spells[0] || ''}" data-b="${b.spells[1] || ''}" ${b.spells.length === 2 ? '' : 'disabled'}>Usar recomendados ${b.spells.map(spellIco).join('')}</button></div>
         <div class="mt">${spellsHtml(me)}</div>`;
-  const rk = cs.mode === 'sr' ? ['master_plus', S.meta.settings.rank].filter((v, i, a) => a.indexOf(v) === i) : [];
-  return `<div class="card"><div class="row between wrap"><h3 style="margin:0">Tu build ${cs.pick && cs.pick.completed ? '' : '<small>(campeón mostrado)</small>'}</h3>
+  const rk = sr ? ['master_plus', S.meta.settings.rank].filter((v, i, a) => a.indexOf(v) === i) : [];
+  return `<div class="card"><div class="row between wrap"><h3 style="margin:0">${esc(champName(id))} <small>${cs.pick && cs.pick.completed ? 'fijado' : 'mostrado'}</small></h3>
     <div class="chips">${rk.length > 1 ? rk.map((r) => `<button class="chip ${mrank === r ? 'on' : ''}" data-act="mine-rank" data-rank="${r}">${esc(rankLabel(r).replace(' (top jugadores)', ''))}</button>`).join('') : ''}</div></div><div class="mt">${body}</div></div>`;
 }
 
@@ -788,7 +811,7 @@ function manualTeamsHtml() {
   const d = S.draft;
   const slot = (side, r) => {
     if (side === 'allies' && r === d.role) {
-      return `<div class="slot me"><div class="ph">★</div><div class="grow"><div class="nm">Tú</div><div class="small muted"><span class="role">${ROLE_SHORT[r]}</span></div></div></div>`;
+      return `<div class="slot me"><div class="ph" style="font:600 14px var(--display)">TÚ</div><div class="grow"><div class="nm">Tú</div><div class="small muted"><span class="role">${ROLE_SHORT[r]}</span></div></div></div>`;
     }
     const id = d[side][r];
     return `<button class="slot" data-act="m-slot" data-side="${side}" data-role="${r}">
@@ -857,7 +880,7 @@ function recHtml(req) {
   const st = S.meta.settings;
   const cs = S.live.champSelect;
   const head = `
-    <div class="row between wrap"><h3 style="margin:0">Picks recomendados <small>${ROLE_LABEL[req.role]} · ${esc(rankLabel(st.rank))}</small></h3></div>
+    <div class="row between wrap"><h3 style="margin:0">Qué elegir <small>${ROLE_LABEL[req.role]}, datos de ${esc(rankLabel(st.rank).replace(' (top jugadores)', ''))}</small></h3></div>
     ${!req.fixedRole ? `<div class="roles mt" style="grid-template-columns:repeat(5,1fr)">${ROLES.map((r) => `<button class="chip ${req.role === r ? 'on' : ''}" data-act="m-role" data-role="${r}">${ROLE_SHORT[r]}</button>`).join('')}</div>` : ''}
     <label class="switch mt"><span class="small">Solo campeones que tengo</span><input type="checkbox" data-setting="onlyOwned" ${st.onlyOwned ? 'checked' : ''}></label>`;
 
@@ -885,7 +908,7 @@ function recHtml(req) {
     </div>`;
 
   const good = r.good.length ? r.good.map((x) => card(x)).join('') : '<div class="empty">No hay campeones que cumplan el filtro.</div>';
-  const bad = r.bad.length ? `<div class="card"><h3>Picks malos para este draft</h3>${r.bad.map((x) => card(x, true)).join('')}</div>` : '';
+  const bad = r.bad.length ? `<div class="card"><h3>Mejor evitar en este draft</h3>${r.bad.map((x) => card(x, true)).join('')}</div>` : '';
   return `<div class="card">${head}${opp}${team}${S.recBusy ? '<div class="small muted mt">Actualizando…</div>' : ''}<div class="mt">${good}</div></div>${bad}`;
 }
 
@@ -970,22 +993,29 @@ function renderChampDetail() {
   patch('cd-hero', `
     <div class="hero">
       ${champIco(v.id, 'lg')}
-      <div class="grow"><h2>${esc(c ? c.name : v.id)}</h2><div class="small muted">${esc(c ? c.title : '')}</div>
-      <div class="small muted">${esc(c ? c.tags.join(' · ') : '')}</div></div>
+      <div class="grow"><h2>${esc(c ? c.name : v.id)}</h2><div class="muted" style="margin-top:4px">${esc(c ? c.title.charAt(0).toUpperCase() + c.title.slice(1) : '')}</div></div>
     </div>
     <div class="chips scroll">${(b ? b.roles : (c ? c.roles.map((r) => ({ role: r })) : [])).map((r) => `
-      <button class="chip ${v.role === r.role ? 'on' : ''}" data-act="champ-role" data-role="${r.role}">${ROLE_LABEL[r.role]}${r.games ? ` <span style="opacity:.7">${num(r.games)}</span>` : ''}</button>`).join('')}</div>
-    <div class="chips scroll mt">${S.meta.ranks.map((r) => `<button class="chip ${v.rank === r.id ? 'on' : ''}" data-act="champ-rank" data-rank="${r.id}">${esc(r.label)}</button>`).join('')}</div>
-    <div class="sep"></div>`);
+      <button class="chip ${v.role === r.role ? 'on' : ''}" data-act="champ-role" data-role="${r.role}">${ROLE_LABEL[r.role]}${r.games ? ` <span style="opacity:.65;font-weight:500">${num(r.games)}</span>` : ''}</button>`).join('')}</div>
+    <div class="chips scroll mt">${S.meta.ranks.map((r) => `<button class="chip ${v.rank === r.id ? 'on' : ''}" data-act="champ-rank" data-rank="${r.id}">${esc(r.label.replace(' (top jugadores)', ''))}</button>`).join('')}</div>
+    <div style="height:14px"></div>`);
 
   if (v.err) { patch('cd-body', `<div class="card"><div class="bad-t">${esc(v.err)}</div><button class="btn mt" data-act="champ-retry">Reintentar</button></div>`); return; }
   if (!b) { patch('cd-body', `<div class="card"><div class="skel"></div><div class="skel"></div><div class="skel" style="height:120px"></div></div>`); return; }
 
   const connected = S.live.connected;
+  const head = `
+    <div class="card">
+      <div class="stats3">
+        <div class="stat"><b class="${b.winrate >= 0.5 ? 'good-t' : 'bad-t'}">${pct(b.winrate)}</b><span>victorias</span></div>
+        <div class="stat"><b>${num(b.games)}</b><span>partidas</span></div>
+        <div class="stat"><b>${esc(b.patch)}</b><span>parche</span></div>
+      </div>
+    </div>`;
   const runes = `
     <div class="card">
-      <div class="row between"><h3 style="margin:0">Runas</h3><span class="small muted">${b.runes.winrate != null ? `${pct(b.runes.winrate)} · ${num(b.runes.games)} partidas` : ''}</span></div>
-      <div class="runes mt">
+      <h3>Runas más usadas <small>${b.runes.winrate != null ? `${pct(b.runes.winrate)} en ${num(b.runes.games)} partidas` : ''}</small></h3>
+      <div class="runes">
         ${treeHtml(b.runes.primary, b.runes.primaryPerks, true)}
         <div>${treeHtml(b.runes.sub, b.runes.subPerks, false)}
           <div class="shards">${b.runes.shardNames.map((s) => `<div class="shard">${esc(s)}</div>`).join('')}</div>
@@ -993,26 +1023,17 @@ function renderChampDetail() {
       </div>
       <button class="btn gold block mt" data-act="apply-runes" data-id="${v.id}" data-role="${b.role}" data-rank="${v.rank}" ${connected && b.runes.valid ? '' : 'disabled'}>
         ${connected ? 'Poner estas runas en el cliente' : 'Abre LoL en la PC para poner runas'}</button>
-      <button class="btn block mt" data-act="rune-edit" data-id="${v.id}" data-src="champ">${S.custom[v.id] ? 'Editar mi página de runas' : 'Crear mi propia página (a partir de esta)'}</button>
-      ${S.custom[v.id] ? `<div class="small gold-t mt">Al fijar ${esc(c ? c.name : '')} se pondrá tu página «${esc(S.custom[v.id].name.replace(/^LoL Mobile: /, ''))}».</div>` : ''}
     </div>`;
 
-  const items = (ids) => ids.filter(Boolean).map((id) => `<img src="${esc(itemImg(id))}" alt="${esc((S.meta.items[id] || {}).name || id)}" title="${esc((S.meta.items[id] || {}).name || '')}" loading="lazy">`).join('');
+  const items = (ids) => ids.filter(Boolean).map((id) => `<img src="${esc(itemImg(id))}" alt="${esc((S.meta.items[id] || {}).name || id)}" title="${esc((S.meta.items[id] || {}).name || '')}" loading="lazy" data-act="item" data-id="${id}">`).join('');
   const order = (b.skills.order || []).slice(0, 18);
   const build = `
     <div class="card">
-      <h3>Build</h3>
-      <div class="stats3">
-        <div class="stat"><b class="${b.winrate >= 0.5 ? 'good-t' : 'bad-t'}">${pct(b.winrate)}</b><span>Victorias</span></div>
-        <div class="stat"><b>${num(b.games)}</b><span>Partidas</span></div>
-        <div class="stat"><b>${esc(b.patch)}</b><span>Parche</span></div>
-      </div>
-      <div class="sep"></div>
-      <div class="row between"><span class="small muted">Hechizos</span><span class="row" style="gap:4px">${b.spells.map((id) => { const s = S.meta.spells[id]; return s ? `<img class="ico sm" src="${esc(s.img)}" alt="${esc(s.name)}">` : ''; }).join('')}</span></div>
-      <div class="small muted mt">Objetos iniciales</div><div class="items">${items(b.start)}</div>
-      <div class="small muted mt">Objetos clave</div><div class="items">${items(b.core)}</div>
-      ${b.options.length ? `<div class="small muted mt">Opciones 4.º, 5.º y 6.º objeto</div>${b.options.map((o, i) => `<div class="items" style="margin-top:4px"><span class="arrow">${i + 4}.º</span>${items(o)}</div>`).join('')}` : ''}
-      ${b.skills.priority ? `<div class="small muted mt">Habilidades · prioridad <b class="gold-t">${esc(b.skills.priority.split('').join(' › '))}</b></div>
+      <h3>Objetos</h3>
+      <div class="small muted">Para empezar</div><div class="items mt" style="margin-top:6px">${items(b.start)}</div>
+      <div class="small muted mt">Principales</div><div class="items" style="margin-top:6px">${items(b.core)}</div>
+      ${b.options.length ? `<div class="small muted mt">Después, según la partida</div>${b.options.map((o, i) => `<div class="items" style="margin-top:6px"><span class="arrow">${i + 4}.º</span>${items(o)}</div>`).join('')}` : ''}
+      ${b.skills.priority ? `<div class="sep"></div><div class="row between"><b>Habilidades</b><span class="num" style="font-size:20px;font-weight:600">${esc(b.skills.priority.split('').join(' › '))}</span></div>
         <div class="skills mt">${order.map((k) => `<span class="${esc(k)}">${esc(k)}</span>`).join('')}</div>` : ''}
     </div>`;
 
@@ -1023,25 +1044,32 @@ function renderChampDetail() {
       <span class="wr ${x.winrate >= 0.5 ? 'good-t' : 'bad-t'}">${pct(x.winrate)}</span></button>`).join('') || '<div class="small muted">Sin datos</div>';
     counters = `
       <div class="card">
-        <h3>Enfrentamientos en ${ROLE_LABEL[v.counters.role] || ''} <small>(winrate de ${esc(c ? c.name : '')})</small></h3>
+        <h3>Enfrentamientos <small>${ROLE_LABEL[v.counters.role] || ''}, winrate de ${esc(c ? c.name : '')}</small></h3>
         <div class="teams"><div><div class="small good-t">Le gana a</div>${list(v.counters.strong)}</div>
         <div><div class="small bad-t">Pierde contra</div>${list(v.counters.weak)}</div></div>
       </div>`;
   }
 
-  let vs = '';
   const vr = v.vsRes;
-  const vsBody = !v.vs ? '<div class="small muted">Elige un rival para ver cómo le va.</div>'
+  const vsBody = !v.vs ? '<div class="small muted">Elige un rival para ver cómo le va en ese enfrentamiento.</div>'
     : vr === 'loading' ? '<div class="skel"></div>'
       : vr && vr.error ? `<div class="small bad-t">${esc(vr.error)}</div>`
-        : vr && vr.games ? `<div class="row">${champIco(v.id, 'sm')}<b>vs</b>${champIco(v.vs, 'sm')}<div class="grow">
-            <div><b class="${vr.winrate >= 0.5 ? 'good-t' : 'bad-t'}">${pct(vr.winrate)}</b> de victorias contra ${esc(champName(v.vs))}</div>
+        : vr && vr.games ? `<div class="row">${champIco(v.id, 'sm')}<span class="muted">contra</span>${champIco(v.vs, 'sm')}<div class="grow">
+            <div><b class="num ${vr.winrate >= 0.5 ? 'good-t' : 'bad-t'}" style="font-size:22px">${pct(vr.winrate)}</b> <span class="muted">de victorias</span></div>
             <div class="small muted">${num(vr.games)} partidas en ${ROLE_LABEL[vr.role] || ''}</div></div></div>
             <div class="bar mt"><i style="width:${(vr.winrate * 100).toFixed(1)}%"></i></div>`
           : `<div class="small muted">No hay suficientes partidas de ${esc(champName(v.id))} contra ${esc(champName(v.vs))} en ese rol.</div>`;
-  vs = `<div class="card"><div class="row between"><h3 style="margin:0">Comparar contra…</h3><button class="btn sm" data-act="vs-pick">${v.vs ? 'Cambiar' : 'Elegir rival'}</button></div><div class="mt">${vsBody}</div></div>`;
+  const vs = `<div class="card"><div class="row between"><h3 style="margin:0">Comparar con un rival</h3><button class="btn sm" data-act="vs-pick">${v.vs ? 'Cambiar' : 'Elegir'}</button></div><div class="mt">${vsBody}</div></div>`;
 
-  patch('cd-body', runes + build + counters + vs);
+  patch('cd-body', head + runes + myPagesHtml(v.id, b.runes.valid) + mySpellsHtml(v.id, b.spells.length === 2 ? orderSpellsUI(b.spells) : null) + build + counters + vs);
+}
+
+/** Recomendados con Destello en la tecla que prefiere el usuario. */
+function orderSpellsUI(pair) {
+  const k = S.meta.settings.flashKey;
+  if (k === 'D' && pair[1] === 4) return [pair[1], pair[0]];
+  if (k === 'F' && pair[0] === 4) return [pair[1], pair[0]];
+  return pair;
 }
 
 function treeHtml(treeId, selected, isPrimary) {
@@ -1078,7 +1106,7 @@ async function applyRunesUI(championId, role, rank, replacePageId, page, mode) {
 // ---------------------------------------------------------------------------
 
 function renderMatches() {
-  mount('matches', `<div class="row between" style="margin-bottom:10px"><h3 class="gold-t" style="margin:0;font-size:13px;letter-spacing:.8px">HISTORIAL</h3><button class="btn sm" data-act="matches-refresh">Actualizar</button></div><div id="m-ana"></div><div id="m-list"></div>`);
+  mount('matches', `<div class="row between" style="margin-bottom:10px"><h2 style="margin:0;font:700 34px/1 var(--display)">Partidas</h2><button class="btn sm" data-act="matches-refresh">Actualizar</button></div><div id="m-ana"></div><div id="m-list"></div>`);
   if (S.matches === null && !S.matchesLoading && S.live.connected) loadMatches();
   if (S.live.connected) patch('m-ana', analysisHtml());
   if (!S.live.connected) { patch('m-list', '<div class="empty">Abre League of Legends en tu PC para ver tus partidas.</div>'); return; }
@@ -1138,12 +1166,12 @@ function analysisHtml() {
   const areas = a.areas.map((x) => `
     <div class="area"><span>${esc(x.label)}</span><span class="small muted">${fmtMetric(x.key, x.value)} / ${fmtMetric(x.key, x.bench)}</span><b class="${GRADE_CLS[x.grade]}">${x.grade}</b></div>`).join('');
   const tr = a.trend;
-  const trend = tr ? `<div class="small mt">${tr.recentScore >= tr.olderScore + 3 ? '📈 Vas mejorando' : tr.recentScore <= tr.olderScore - 3 ? '📉 Tus últimas partidas fueron peores' : '➡️ Vas estable'}: nota ${Math.round(tr.recentScore)} en las últimas 5 contra ${Math.round(tr.olderScore)} antes.</div>` : '';
+  const trend = tr ? `<div class="small mt">${tr.recentScore >= tr.olderScore + 3 ? 'Vas mejorando' : tr.recentScore <= tr.olderScore - 3 ? 'Tus últimas partidas fueron peores' : 'Vas estable'}: nota ${Math.round(tr.recentScore)} en las últimas 5 contra ${Math.round(tr.olderScore)} antes.</div>` : '';
   const champRow = (c) => `<div class="row" style="gap:8px;padding:4px 0">${champIco(c.championId, 'sm')}<div class="grow"><b>${esc(champName(c.championId))}</b>
     <div class="small muted">${c.games} partidas · <span class="${c.winrate >= 0.5 ? 'good-t' : 'bad-t'}">${Math.round(c.winrate * 100)}%</span> · KDA ${c.kda.toFixed(2)}</div></div></div>`;
   return `
     <div class="card">
-      <div class="row between"><h3 style="margin:0">Análisis <small>últimas ${a.games}</small></h3><span class="grade-big">${Math.round(a.avg.score)}</span></div>
+      <div class="row between"><h3 style="margin:0">Tu nivel <small>últimas ${a.games} partidas</small></h3><span class="grade-big">${Math.round(a.avg.score)}</span></div>
       <div class="stats3 mt">
         <div class="stat"><b class="${a.winrate >= 0.5 ? 'good-t' : 'bad-t'}">${Math.round(a.winrate * 100)}%</b><span>${a.wins}V ${a.games - a.wins}D</span></div>
         <div class="stat"><b>${a.kda.toFixed(2)}</b><span>KDA</span></div>
@@ -1226,47 +1254,58 @@ async function openMatch(id) {
 function renderSettings() {
   const st = S.meta.settings;
   mount('settings', `<div id="s-body"></div>`);
+  const seg = (act, attr, cur, opts) => `<div class="roles" style="grid-template-columns:repeat(${opts.length},1fr)">${opts.map(([v, label]) => `
+    <button class="chip ${cur === v ? 'on' : ''}" data-act="${act}" data-${attr}="${v}" style="font-family:var(--body);font-size:13.5px;letter-spacing:0">${label}</button>`).join('')}</div>`;
   patch('s-body', `
+    <h2 style="font:700 34px/1 var(--display);margin:10px 2px 16px">Ajustes</h2>
+
     <div class="card">
-      <h3>Estadísticas</h3>
-      <div class="field"><label for="s-rank">Rango de donde salen runas, builds y recomendaciones</label>
+      <h3>Datos de las recomendaciones</h3>
+      <div class="field"><label for="s-rank">Runas, builds y picks se sacan de partidas de</label>
         <select id="s-rank" class="input" data-setting-select="rank">${S.meta.ranks.map((r) => `<option value="${r.id}" ${st.rank === r.id ? 'selected' : ''}>${esc(r.label)}</option>`).join('')}</select></div>
-      <div class="small muted">«Maestro+» usa solo partidas de los mejores jugadores; «Esmeralda+» tiene más partidas y es más estable. Fuente: u.gg, parche ${esc(S.meta.patch || '?')}.</div>
+      <div class="small muted">Maestro+ refleja lo que hacen los mejores jugadores. Esmeralda+ reúne más partidas y cambia menos de un día a otro. Datos de u.gg, parche ${esc(S.meta.patch || '?')}.</div>
+      <label class="switch mt"><span>Recomendar solo campeones que tengo</span><input type="checkbox" data-setting="onlyOwned" ${st.onlyOwned ? 'checked' : ''}></label>
     </div>
 
     <div class="card">
-      <h3>Automático</h3>
-      <label class="switch"><span>Aceptar partida sola</span><input type="checkbox" data-setting="autoAccept" ${st.autoAccept ? 'checked' : ''}></label>
-      <div class="field" style="margin:4px 0 8px"><label>Esperar antes de aceptar: <b id="s-delay-v">${st.acceptDelay}</b> s</label>
+      <h3>Al encontrar partida</h3>
+      <label class="switch"><span>Aceptar automáticamente</span><input type="checkbox" data-setting="autoAccept" ${st.autoAccept ? 'checked' : ''}></label>
+      <div class="field" style="margin:6px 0 4px"><label>Esperar <b id="s-delay-v" class="num" style="font-size:17px;color:var(--frost)">${st.acceptDelay}</b> s antes de aceptar</label>
         <input type="range" min="0" max="8" step="1" value="${st.acceptDelay}" data-setting-range="acceptDelay"></div>
-      <label class="switch"><span>Poner runas al fijar campeón</span><input type="checkbox" data-setting="autoRunes" ${st.autoRunes ? 'checked' : ''}></label>
-      <label class="switch"><span>Poner hechizos recomendados al fijar</span><input type="checkbox" data-setting="autoSpells" ${st.autoSpells ? 'checked' : ''}></label>
-      <label class="switch"><span>Recomendar solo campeones que tengo</span><input type="checkbox" data-setting="onlyOwned" ${st.onlyOwned ? 'checked' : ''}></label>
+    </div>
+
+    <div class="card">
+      <h3>Al fijar campeón</h3>
+      <label class="switch"><span>Poner runas<br><span class="small muted">Tu página del campeón; si no tienes, la más usada</span></span><input type="checkbox" data-setting="autoRunes" ${st.autoRunes ? 'checked' : ''}></label>
+      <label class="switch"><span>Poner hechizos recomendados<br><span class="small muted">Los que guardaste para un campeón se ponen siempre</span></span><input type="checkbox" data-setting="autoSpells" ${st.autoSpells ? 'checked' : ''}></label>
+      <div class="small muted mt">Destello en</div>
+      ${seg('flash-key', 'key', st.flashKey || '', [['D', 'D'], ['F', 'F'], ['', 'Como venga']])}
+      <div class="small muted">Se aplica a los hechizos recomendados. Tus hechizos guardados respetan el orden que elegiste.</div>
     </div>
 
     ${autoPickHtml()}
 
     ${NATIVE ? `<div class="card">
       <h3>Avisos con la pantalla apagada</h3>
-      <label class="switch"><span>Avisarme aunque el celular esté bloqueado<br><span class="small muted">Notificación con sonido y botón «Aceptar» al encontrar partida, y aviso cuando te toca elegir</span></span>
+      <label class="switch"><span>Avisarme con el celular bloqueado<br><span class="small muted">Sonido y botón Aceptar al encontrar partida, y aviso cuando te toca elegir</span></span>
         <input type="checkbox" data-act="bg-toggle" ${bgWanted() ? 'checked' : ''}></label>
       ${S.bg && S.bg.enabled && S.bg.batteryOptimized ? `<div class="small warn-t mt">Android puede cortar la conexión para ahorrar batería. Quita la optimización para que el aviso llegue siempre.</div>
         <button class="btn block mt" data-act="bg-battery">Quitar optimización de batería</button>` : ''}
-      ${S.bg && S.bg.enabled && !S.bg.batteryOptimized ? '<div class="small good-t mt">Listo: el aviso llegará con la pantalla apagada.</div>' : ''}
+      ${S.bg && S.bg.enabled && !S.bg.batteryOptimized ? '<div class="small good-t mt">Activo. El aviso llegará aunque la pantalla esté apagada.</div>' : ''}
     </div>` : ''}
 
     <div class="card">
-      <h3>${NATIVE ? 'Aviso en otro dispositivo (ntfy)' : 'Aviso con la pantalla apagada'}</h3>
-      <p class="small muted">${NATIVE ? 'Opcional: para recibir el aviso también en otro celular o tablet' : 'Con el navegador cerrado la página no puede sonar. Para recibir una notificación'} instala la app gratuita <b>ntfy</b>, suscríbete a un tema secreto y escríbelo aquí.</p>
-      <div class="field"><label for="s-ntfy">Tema de ntfy (inventa uno difícil de adivinar)</label>
-        <input id="s-ntfy" class="input" value="${esc(st.ntfyTopic)}" placeholder="p. ej. lol-akine-7f3k9q" autocomplete="off"></div>
-      <div class="btns"><button class="btn" data-act="ntfy-save">Guardar</button><button class="btn ghost" data-act="ntfy-test" ${st.ntfyTopic ? '' : 'disabled'}>Probar</button></div>
+      <h3>${NATIVE ? 'Aviso en otro dispositivo' : 'Aviso con la pantalla apagada'}</h3>
+      <p class="small muted" style="margin-top:0">${NATIVE ? 'Opcional, para que también suene en otro celular o tablet.' : 'Con el navegador cerrado esta página no puede sonar.'} Instala la app gratuita ntfy, suscríbete a un tema que solo tú conozcas y escríbelo aquí.</p>
+      <div class="field"><label for="s-ntfy">Tema de ntfy</label>
+        <input id="s-ntfy" class="input" value="${esc(st.ntfyTopic)}" placeholder="por ejemplo lol-akine-7f3k9q" autocomplete="off"></div>
+      <div class="btns"><button class="btn" data-act="ntfy-save">Guardar tema</button><button class="btn ghost" data-act="ntfy-test" ${st.ntfyTopic ? '' : 'disabled'}>Enviar prueba</button></div>
     </div>
 
     <div class="card">
-      <h3>Acerca de</h3>
-      <div class="small muted">Versión del juego ${esc(S.meta.version)} · ${S.meta.champions.length} campeones${S.meta.mock ? ' · <b class="gold-t">modo simulado</b>' : ''}</div>
-      ${NATIVE ? '' : '<div class="small muted mt">Para instalarla: en Chrome toca ⋮ → «Agregar a la pantalla principal».</div>'}
+      <h3>Este celular</h3>
+      <div class="small muted">Datos del juego ${esc(S.meta.version)}, ${S.meta.champions.length} campeones.${S.meta.mock ? ' <b class="warn-t">Modo simulado.</b>' : ''}</div>
+      ${NATIVE ? '' : '<div class="small muted mt">Para tenerla como app: en Chrome abre el menú y elige «Agregar a la pantalla principal».</div>'}
       <button class="btn bad block mt" data-act="forget">Desvincular este celular</button>
     </div>`);
 }
@@ -1284,22 +1323,42 @@ async function saveSetting(key, value) {
 }
 
 // ---------------------------------------------------------------------------
-// Editor de runas (crear tu propia página)
+// Runas propias: varias páginas por campeón, editor y biblioteca
 // ---------------------------------------------------------------------------
 
 const tree = (id) => S.meta.runes.find((t) => t.id === id);
+const pagesOf = (champId) => (S.custom && Array.isArray(S.custom[champId]) ? S.custom[champId] : []);
+const defaultPageOf = (champId) => { const l = pagesOf(champId); return l.find((p) => p.default) || l[0] || null; };
+const pageName = (p) => String(p.name || '').replace(/^LoL Mobile: /, '');
 
-/** Abre el editor. base: página de u.gg o guardada { primary, sub, primaryPerks, subPerks, shards }. */
-function openRuneEditor(champId, base) {
-  const saved = S.custom && S.custom[champId];
-  const src = saved ? {
-    name: saved.name.replace(/^LoL Mobile: /, ''), primary: saved.primaryStyleId, sub: saved.subStyleId,
-    perks: saved.selectedPerkIds.slice(0, 4), sec: saved.selectedPerkIds.slice(4, 6), shards: saved.selectedPerkIds.slice(6, 9),
-  } : base ? {
-    name: `${champName(champId)} propia`, primary: base.primary, sub: base.sub,
-    perks: base.primaryPerks.slice(0, 4), sec: base.subPerks.slice(0, 2), shards: base.shards.slice(0, 3),
-  } : { name: `${champName(champId)} propia`, primary: 8000, sub: 8100, perks: [], sec: [], shards: [] };
-  S.runeEd = { champId: Number(champId), saved: !!saved, ...src };
+/** Íconos de la piedra angular y del árbol secundario de una página. */
+function pageKeys(p) {
+  const key = S.perk[p.selectedPerkIds[0]];
+  const sub = tree(p.subStyleId);
+  return `<span class="keys">${key ? `<img src="${esc(key.icon)}" alt="">` : ''}${sub ? `<img src="${esc(sub.icon)}" alt="" style="width:18px;height:18px;margin-top:4px">` : ''}</span>`;
+}
+
+/**
+ * Abre el editor.
+ * from: { page } para editar una guardada, { base } para partir de una build de u.gg,
+ *       { client } para copiar una página del cliente, o nada para empezar en blanco.
+ */
+function openRuneEditor(champId, from = {}) {
+  const p = from.page || from.client;
+  const src = p ? {
+    name: pageName(p), primary: p.primaryStyleId, sub: p.subStyleId,
+    perks: p.selectedPerkIds.slice(0, 4), sec: p.selectedPerkIds.slice(4, 6), shards: p.selectedPerkIds.slice(6, 9),
+  } : from.base ? {
+    name: `${champName(champId)}`, primary: from.base.primary, sub: from.base.sub,
+    perks: from.base.primaryPerks.slice(0, 4), sec: from.base.subPerks.slice(0, 2), shards: from.base.shards.slice(0, 3),
+  } : { name: `${champName(champId)}`, primary: 8000, sub: 8100, perks: [], sec: [], shards: [] };
+  S.runeEd = {
+    champId: Number(champId),
+    pageId: from.page ? from.page.id : null,
+    makeDefault: from.page ? !!from.page.default : !pagesOf(champId).length,
+    info: src.perks[0] || null,
+    ...src,
+  };
   renderRuneEditor();
 }
 
@@ -1308,61 +1367,158 @@ function renderRuneEditor() {
   if (!e) return;
   const P = tree(e.primary);
   const Sb = tree(e.sub);
-  const treeChips = (which, cur, disabled) => `<div class="row" style="gap:6px;flex-wrap:wrap">${S.meta.runes.map((t) => `
-    <button class="treebtn ${cur === t.id ? 'on' : ''}" data-act="re-tree" data-which="${which}" data-id="${t.id}" ${t.id === disabled ? 'disabled' : ''}>
-      <img src="${esc(t.icon)}" alt="${esc(t.name)}"></button>`).join('')}</div>`;
-  const rows = (t, from, sel, act) => t ? t.slots.slice(from).map((s, i) => `<div class="rrow ${from === 0 && i === 0 ? 'key' : ''}">${s.map((r) => `
-    <button data-act="${act}" data-row="${i + from}" data-id="${r.id}"><img src="${esc(r.icon)}" class="${sel.includes(r.id) ? 'on' : ''}" alt="${esc(r.name)}"></button>`).join('')}</div>`).join('') : '';
+  const treeBtns = (which, cur, disabled) => `<div class="row" style="gap:8px;flex-wrap:wrap">${S.meta.runes.map((t) => `
+    <button class="treebtn ${cur === t.id ? 'on' : ''}" data-act="re-tree" data-which="${which}" data-id="${t.id}" ${t.id === disabled ? 'disabled' : ''} title="${esc(t.name)}" aria-label="${esc(t.name)}">
+      <img src="${esc(t.icon)}" alt=""></button>`).join('')}</div>`;
+  const rows = (t, from, sel, act) => (t ? t.slots.slice(from).map((s, i) => `<div class="rrow ${from === 0 && i === 0 ? 'key' : ''}">${s.map((r) => `
+    <button data-act="${act}" data-row="${i + from}" data-id="${r.id}" aria-label="${esc(r.name)}"><img src="${esc(r.icon)}" class="${sel.includes(r.id) ? 'on' : ''}" alt=""></button>`).join('')}</div>`).join('') : '');
   const shardRows = S.meta.shardRows.map((row, i) => `<div class="rrow">${row.map((id) => `
     <button class="shardbtn ${e.shards[i] === id ? 'on' : ''}" data-act="re-shard" data-row="${i}" data-id="${id}">${esc(S.meta.shardNames[id] || id)}</button>`).join('')}</div>`).join('');
-  const complete = e.perks.filter(Boolean).length === 4 && e.sec.length === 2 && e.shards.filter(Boolean).length === 3;
-  const selNames = [...e.perks, ...e.sec].filter(Boolean).map((id) => (S.perk[id] || {}).name).filter(Boolean);
+
+  const missing = [];
+  const np = e.perks.filter(Boolean).length;
+  if (np < 4) missing.push(`${4 - np} ${4 - np === 1 ? 'runa principal' : 'runas principales'}`);
+  if (e.sec.length < 2) missing.push(`${2 - e.sec.length} ${2 - e.sec.length === 1 ? 'runa secundaria' : 'runas secundarias'}`);
+  const ns = e.shards.filter(Boolean).length;
+  if (ns < 3) missing.push(`${3 - ns} ${3 - ns === 1 ? 'fragmento' : 'fragmentos'}`);
+  const complete = !missing.length;
+  const info = e.info && S.perk[e.info];
+
   openModal(`
-    <div class="row between"><b>Mi página de runas · ${esc(champName(e.champId))}</b><button class="btn sm ghost" data-act="close-modal">✕</button></div>
-    <input id="re-name" class="input mt" maxlength="30" value="${esc(e.name)}" placeholder="Nombre de la página">
-    <div class="small muted mt">Árbol principal</div>${treeChips('primary', e.primary, -1)}
-    <div class="tree ed mt">${rows(P, 0, e.perks, 're-perk')}</div>
-    <div class="small muted">Árbol secundario (elige 2 de filas distintas)</div>${treeChips('sub', e.sub, e.primary)}
-    <div class="tree ed mt">${rows(Sb, 1, e.sec, 're-sec')}</div>
-    <div class="small muted">Fragmentos</div><div class="tree mt">${shardRows}</div>
-    <div class="small muted">${selNames.length ? esc(selNames.join(' · ')) : 'Toca las runas para elegirlas'}</div>
+    <div class="row between"><h3 style="margin:0;font:600 24px/1 var(--display)">${e.pageId ? 'Editar página' : 'Nueva página'}</h3>
+      <button class="btn sm ghost" data-act="close-modal" aria-label="Cerrar">Cerrar</button></div>
+    <div class="small muted" style="margin-top:4px">${esc(champName(e.champId))}</div>
+    <input id="re-name" class="input mt" maxlength="30" value="${esc(e.name)}" placeholder="Nombre, p. ej. Contra AD" aria-label="Nombre de la página">
+
+    <div class="edsec"><div class="lbl">Árbol principal</div>${treeBtns('primary', e.primary, -1)}
+      <div class="tree ed mt">${rows(P, 0, e.perks, 're-perk')}</div></div>
+    <div class="runeinfo">${info ? `<b>${esc(info.name)}</b>${esc(info.desc)}` : 'Toca una runa para ver qué hace.'}</div>
+
+    <div class="edsec"><div class="lbl">Árbol secundario · dos runas de filas distintas</div>${treeBtns('sub', e.sub, e.primary)}
+      <div class="tree ed mt">${rows(Sb, 1, e.sec, 're-sec')}</div></div>
+
+    <div class="edsec"><div class="lbl">Fragmentos</div><div class="tree">${shardRows}</div></div>
+
+    <label class="switch mt"><span>Usarla al fijar a ${esc(champName(e.champId))}<br><span class="small muted">Se pone sola si tienes activado «Poner runas al fijar»</span></span>
+      <input type="checkbox" id="re-default" ${e.makeDefault ? 'checked' : ''}></label>
+    ${complete ? '' : `<div class="small warn-t">Falta: ${missing.join(', ')}.</div>`}
     <div class="btns mt">
-      <button class="btn gold" data-act="re-save" ${complete ? '' : 'disabled'}>Guardar para ${esc(champName(e.champId))}</button>
-      <button class="btn" data-act="re-apply" ${complete && S.live.connected ? '' : 'disabled'}>Poner en el cliente</button>
+      <button class="btn gold" data-act="re-save" ${complete ? '' : 'disabled'}>${e.pageId ? 'Guardar cambios' : 'Guardar página'}</button>
+      <button class="btn" data-act="re-apply" ${complete && S.live.connected ? '' : 'disabled'}>Ponerla en el cliente</button>
     </div>
-    ${e.saved ? '<button class="btn ghost block mt" data-act="re-delete">Borrar mi página (volver a las de u.gg)</button>' : ''}
-    <div class="small muted mt">La página guardada se pone sola al fijar este campeón (si está activo «Poner runas al fijar campeón»).</div>`);
+    ${e.pageId ? '<button class="btn bad block mt" data-act="re-delete">Borrar página</button>' : ''}`);
 }
 
 function runeEdPage() {
   const e = S.runeEd;
   const name = ($('#re-name') && $('#re-name').value.trim()) || e.name;
-  return { name, primaryStyleId: e.primary, subStyleId: e.sub, selectedPerkIds: [...e.perks, ...e.sec, ...e.shards] };
+  const def = $('#re-default');
+  return {
+    name, primaryStyleId: e.primary, subStyleId: e.sub, selectedPerkIds: [...e.perks, ...e.sec, ...e.shards],
+    pageId: e.pageId || undefined, makeDefault: def ? def.checked : e.makeDefault,
+  };
+}
+
+/** Guarda lo escrito en el nombre y el interruptor antes de volver a dibujar el editor. */
+function keepEdInputs() {
+  const e = S.runeEd;
+  if (!e) return e;
+  const n = $('#re-name');
+  if (n) e.name = n.value;
+  const d = $('#re-default');
+  if (d) e.makeDefault = d.checked;
+  return e;
+}
+
+/** Tarjeta "Tus páginas" de un campeón. */
+function myPagesHtml(champId, base) {
+  const list = pagesOf(champId);
+  const connected = S.live.connected;
+  const rows = list.map((p) => `
+    <div class="pagerow">${pageKeys(p)}
+      <div class="grow"><b class="ellipsis">${esc(pageName(p))}</b>${p.default ? '<span class="badge">Al fijar</span>' : ''}
+        <div class="small muted ellipsis">${p.selectedPerkIds.slice(0, 4).map((id) => (S.perk[id] || {}).name).filter(Boolean).map(esc).join(', ')}</div></div>
+      <button class="btn sm" data-act="page-use" data-champ="${champId}" data-page="${esc(p.id)}" ${connected ? '' : 'disabled'}>Usar</button>
+      <button class="btn sm ghost" data-act="page-edit" data-champ="${champId}" data-page="${esc(p.id)}">Editar</button>
+    </div>`).join('');
+  return `
+    <div class="card">
+      <h3>Tus páginas <small>${list.length ? `${list.length} de 6` : 'ninguna todavía'}</small></h3>
+      ${rows || '<div class="small muted">Crea tus propias páginas para este campeón, por ejemplo una contra daño físico y otra contra daño mágico. La que marques se pone sola al fijarlo.</div>'}
+      <div class="btns mt">
+        <button class="btn" data-act="page-new" data-champ="${champId}" data-base="${base ? 1 : ''}" ${list.length >= 6 ? 'disabled' : ''}>${base ? 'Nueva a partir de esta' : 'Nueva página'}</button>
+        <button class="btn ghost" data-act="page-import" data-champ="${champId}" ${connected && list.length < 6 ? '' : 'disabled'}>Copiar del cliente</button>
+      </div>
+    </div>`;
+}
+
+async function openClientPages(champId) {
+  openModal('<div class="skel"></div><div class="skel"></div>');
+  try {
+    const pages = await api('/runes/client');
+    S.clientPages = pages;
+    $('#sheet').innerHTML = `<div class="grab"></div>
+      <h3 style="margin:0 0 4px;font:600 24px/1 var(--display)">Copiar una página del cliente</h3>
+      <div class="small muted">Se abre en el editor para que la ajustes y la guardes para ${esc(champName(champId))}.</div>
+      <div class="mt">${pages.length ? pages.map((p) => `
+        <button class="pagerow" style="width:100%;background:none;border:0;border-top:1px solid var(--seam);text-align:left;cursor:pointer" data-act="page-from-client" data-champ="${champId}" data-page="${p.id}">
+          ${pageKeys(p)}<div class="grow"><b>${esc(p.name)}</b>${p.current ? '<span class="badge">Activa</span>' : ''}</div></button>`).join('') : '<div class="empty">No hay páginas completas en el cliente.</div>'}</div>
+      <button class="btn ghost block mt" data-act="close-modal">Cancelar</button>`;
+  } catch (e) {
+    $('#sheet').innerHTML = `<div class="grab"></div><div class="bad-t">${esc(e.message)}</div><button class="btn ghost block mt" data-act="close-modal">Cerrar</button>`;
+  }
 }
 
 // ---------------------------------------------------------------------------
 // Hechizos de invocador
 // ---------------------------------------------------------------------------
 
-function openSpellPicker(slot, cur) {
-const want = S.live.champSelect && S.live.champSelect.mode === 'aram' ? 'ARAM' : 'CLASSIC';
+const SWAP_ICON = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 4 3 8l4 4V9h10V7H7zm10 8v3H7v2h10v3l4-4z"/></svg>';
+
+/**
+ * Selector de hechizo. target: 'live' (selección de campeones) o 'champ' (guardar para un campeón).
+ */
+function openSpellPicker(slot, cur, target = 'live', champId = 0) {
+  const want = target === 'live' && S.live.champSelect && S.live.champSelect.mode === 'aram' ? 'ARAM' : 'CLASSIC';
   const spells = Object.values(S.meta.spells).filter((x) => !x.modes || x.modes.includes(want)).sort((a, b) => a.name.localeCompare(b.name, 'es'));
-  S.spellPick = { slot, cur };
+  S.spellPick = { slot, cur, target, champId };
   openModal(`
-    <div class="row between"><b>Hechizo ${slot === 1 ? 'D' : 'F'}</b><button class="btn sm ghost" data-act="close-modal">✕</button></div>
+    <div class="row between"><h3 style="margin:0;font:600 24px/1 var(--display)">Hechizo en ${slot === 1 ? 'D' : 'F'}</h3><button class="btn sm ghost" data-act="close-modal">Cerrar</button></div>
+    <div class="small muted" style="margin-top:4px">Si eliges el que ya está en la otra tecla, se intercambian.</div>
     <div class="grid mt">${spells.map((s) => `
       <button class="tile ${[cur.spell1Id, cur.spell2Id].includes(s.id) ? 'on' : ''}" data-act="spell-set" data-id="${s.id}">
         <img src="${esc(s.img)}" alt=""><span>${esc(s.name)}</span></button>`).join('')}</div>`);
 }
 
-function spellsHtml(me) {
-  const a = me.spell1Id;
-  const b = me.spell2Id;
+/** Dos botones (D y F) con el botón para intercambiarlos en medio. */
+function spellPair(a, b, actPick, actSwap, extra = '') {
   const one = (slot, id) => {
     const s = S.meta.spells[id];
-    return `<button class="spellbtn" data-act="spell-pick" data-slot="${slot}">${s ? `<img src="${esc(s.img)}" alt="">` : '<span class="ph">?</span>'}<span class="small">${slot === 1 ? 'D' : 'F'}${s ? ' · ' + esc(s.name) : ''}</span></button>`;
+    return `<button class="spellbtn" data-act="${actPick}" data-slot="${slot}" ${extra}><span class="key">${slot === 1 ? 'D' : 'F'}</span>${s ? `<img src="${esc(s.img)}" alt="">` : '<span class="ph">?</span>'}<span class="small ellipsis">${s ? esc(s.name) : 'Elegir'}</span></button>`;
   };
-  return `<div class="row" style="gap:8px">${one(1, a)}${one(2, b)}<button class="btn sm ghost" data-act="spell-swap" title="Intercambiar D y F">⇄</button></div>`;
+  return `<div class="row" style="gap:6px">${one(1, a)}<button class="swapbtn" data-act="${actSwap}" ${extra} title="Intercambiar D y F" aria-label="Intercambiar D y F">${SWAP_ICON}</button>${one(2, b)}</div>`;
+}
+
+function spellsHtml(me) {
+  return spellPair(me.spell1Id, me.spell2Id, 'spell-pick', 'spell-swap');
+}
+
+/** Tarjeta "Tus hechizos" de un campeón (se ponen solos al fijarlo). */
+function mySpellsHtml(champId, recommended) {
+  const saved = S.spellsSaved && S.spellsSaved[champId];
+  const pair = saved || recommended || [4, 14];
+  return `
+    <div class="card">
+      <h3>Tus hechizos <small>${saved ? 'se ponen solos al fijarlo' : 'sin guardar'}</small></h3>
+      ${spellPair(pair[0], pair[1], 'cspell-pick', 'cspell-swap', `data-champ="${champId}"`)}
+      <div class="small muted mt">${saved ? 'Cambia uno o intercambia D y F y se guarda al momento.' : 'Toca uno para elegir y guardar tus hechizos para este campeón.'}</div>
+      ${saved ? `<button class="btn ghost block mt" data-act="cspell-clear" data-champ="${champId}">Usar los recomendados</button>` : ''}
+    </div>`;
+}
+
+async function saveChampSpells(champ, a, b) {
+  const r = await run(() => api(`/spells/custom/${champ}`, { method: 'PUT', body: { spell1Id: a, spell2Id: b } }), 'Hechizos guardados');
+  if (r) { S.spellsSaved = S.spellsSaved || {}; S.spellsSaved[champ] = r; render(); }
 }
 
 // ---------------------------------------------------------------------------
@@ -1415,7 +1571,7 @@ function liveHtml(ig) {
       <span class="tt ${t.at - now <= 0 ? 'up' : ''}" data-obj-at="${t.at}" data-until="${t.until || ''}">${objText(t.at, t.until)}</span></div>`).join('');
   const next = ig.next ? `
     <div class="row mt nextitem"><img src="${esc(itemImg(ig.next.id))}" alt=""><div class="grow"><b>Siguiente: ${esc(ig.next.name)}</b>
-      <div class="small ${ig.next.missing ? 'muted' : 'good-t'}">${ig.next.missing ? `Te faltan ${num(ig.next.missing)} de oro (tienes ${num(ig.me.gold)})` : '¡Ya te alcanza!'}</div></div></div>` : '';
+      <div class="small ${ig.next.missing ? 'muted' : 'good-t'}">${ig.next.missing ? `Te faltan ${num(ig.next.missing)} de oro (tienes ${num(ig.me.gold)})` : 'Ya te alcanza'}</div></div></div>` : '';
 
   const row = (p) => {
     const sp = p.side === 'enemy' ? p.spells.map((x, i) => {
@@ -1437,19 +1593,24 @@ function liveHtml(ig) {
   const enemy = ig.players.filter((p) => p.side === 'enemy');
   return `
     <div class="card live">
-      <div class="row between"><h3 style="margin:0">En vivo</h3><span class="clock sm" data-gclock>${mmss(now)}</span></div>
+      <div class="row between"><h3 style="margin:0">Partida en curso</h3><span class="clock sm" data-gclock>${mmss(now)}</span></div>
       <div class="score mt">
-        <div><b class="blue-t">${A.kills}</b><span>asesinatos</span></div>
-        <div><b class="${diff >= 0 ? 'good-t' : 'bad-t'}">${diff >= 0 ? '+' : ''}${(diff / 1000).toFixed(1)}k</b><span>oro en objetos</span></div>
-        <div><b class="bad-t">${E.kills}</b><span>asesinatos</span></div>
+        <div><b>${A.kills}</b><span>tu equipo</span></div>
+        <div><b class="${diff >= 0 ? 'good-t' : 'bad-t'}">${diff >= 0 ? '+' : '−'}${Math.abs(diff / 1000).toFixed(1)}k</b><span>de oro en objetos</span></div>
+        <div><b>${E.kills}</b><span>rivales</span></div>
       </div>
-      <div class="row between small mt"><span>🏰 ${A.towers} · 🐉 ${A.dragons.length} ${dragons(A.dragons)} · 🪲 ${A.grubs}${A.barons ? ` · 👑 ${A.barons}` : ''}</span>
-        <span>${E.barons ? `👑 ${E.barons} · ` : ''}🪲 ${E.grubs} · ${dragons(E.dragons)} 🐉 ${E.dragons.length} · 🏰 ${E.towers}</span></div>
+      <div class="objgrid mt">
+        <span></span><span class="lbl r">Tuyo</span><span class="lbl r">Rival</span>
+        <span class="lbl">Torres</span><b>${A.towers}</b><b>${E.towers}</b>
+        <span class="lbl">Dragones</span><b>${A.dragons.length} ${dragons(A.dragons)}</b><b>${dragons(E.dragons)} ${E.dragons.length}</b>
+        <span class="lbl">Larvas</span><b>${A.grubs}</b><b>${E.grubs}</b>
+        <span class="lbl">Barones</span><b>${A.barons}</b><b>${E.barons}</b>
+      </div>
       ${ig.soul ? `<div class="small mt ${ig.soul === 'ally' ? 'good-t' : 'bad-t'}">${ig.soul === 'ally' ? 'Tu equipo tiene el alma del dragón' : 'El rival tiene el alma del dragón'}</div>` : ''}
       ${next}
     </div>
-    <div class="card"><h3>Objetivos</h3>${timers}<div class="small muted mt">Tiempos aproximados según el parche actual.</div></div>
-    <div class="card"><h3>Marcador <small>toca un hechizo rival cuando lo use</small></h3>
+    <div class="card"><h3>Objetivos <small>tiempos aproximados</small></h3>${timers}</div>
+    <div class="card"><h3>Marcador</h3><div class="small muted" style="margin:-6px 0 8px">Toca el hechizo de un rival cuando lo use para ver cuándo lo recupera.</div>
       <div class="small muted">Tu equipo</div>${ally.map(row).join('')}
       <div class="small muted mt">Rivales</div>${enemy.map(row).join('')}
     </div>`;
@@ -1530,27 +1691,31 @@ function autoPickHtml() {
   const st = S.meta.settings;
   const role = S.poolRole;
   const pool = (st.pool && st.pool[role]) || [];
-  const champs = (ids, act) => ids.map((id) => `<button class="poolc" data-act="${act}" data-id="${id}">${champIco(id, 'sm')}<span>${esc(champName(id))}</span><i>✕</i></button>`).join('');
+  const champs = (ids, act) => ids.map((id) => `<button class="poolc" data-act="${act}" data-id="${id}" aria-label="Quitar ${esc(champName(id))}">${champIco(id)}<span>${esc(champName(id))}</span><i>×</i></button>`).join('');
   return `
     <div class="card" id="auto-pick">
-      <h3>Selección automática</h3>
-      <label class="switch"><span>Mostrar y fijar campeón solo<br><span class="small muted">Si eliges otro desde la app o el cliente, se respeta tu elección</span></span>
+      <h3>Elegir campeón automáticamente</h3>
+      <label class="switch"><span>Activado<br><span class="small muted">Muestra el campeón al empezar tu turno y lo fija al final. Si eliges otro, se respeta el tuyo.</span></span>
         <input type="checkbox" data-setting="autoPick" ${st.autoPick ? 'checked' : ''}></label>
-      <div class="small muted mt">¿Entre cuáles elige?</div>
-      <div class="roles" style="grid-template-columns:1fr 1fr">
-        <button class="chip ${st.pickMode !== 'pool' ? 'on' : ''}" data-act="pick-mode" data-mode="best">El mejor para el draft</button>
-        <button class="chip ${st.pickMode === 'pool' ? 'on' : ''}" data-act="pick-mode" data-mode="pool">Solo mi champion pool</button>
+      <div class="roles mt" style="grid-template-columns:1fr 1fr">
+        <button class="chip ${st.pickMode !== 'pool' ? 'on' : ''}" data-act="pick-mode" data-mode="best" style="font-family:var(--body);font-size:13.5px;letter-spacing:0">Cualquiera que tenga</button>
+        <button class="chip ${st.pickMode === 'pool' ? 'on' : ''}" data-act="pick-mode" data-mode="pool" style="font-family:var(--body);font-size:13.5px;letter-spacing:0">Solo mi champion pool</button>
       </div>
       <div class="small muted">${st.pickMode === 'pool'
-    ? 'Elige el mejor de tu pool para ese draft (rival, aliados y composición). Si tu pool del rol está vacía, usa todos tus campeones.'
-    : 'Elige el mejor de todos los campeones que tienes según el draft.'}</div>
-      <div class="small muted mt">Champion pool por rol</div>
+    ? 'Elige el mejor de tu pool para ese draft según el rival, tus aliados y la composición. Si el rol no tiene pool, usa todos tus campeones.'
+    : 'Elige el mejor para ese draft entre todos los campeones que tienes.'}</div>
+
+      <div class="small muted" style="margin-top:16px">Champion pool</div>
       <div class="roles" style="grid-template-columns:repeat(5,1fr)">${ROLES.map((r) => `<button class="chip ${role === r ? 'on' : ''}" data-act="pool-role" data-role="${r}">${ROLE_SHORT[r]}${(st.pool[r] || []).length ? ` ${st.pool[r].length}` : ''}</button>`).join('')}</div>
       <div class="pool">${champs(pool, 'pool-del')}<button class="poolc add" data-act="pool-add"><span class="ph">+</span><span>Agregar</span></button></div>
-      <div class="field mt"><label>Fijar cuando queden <b id="s-lock-v">${st.lockAt}</b> s del turno</label>
+
+      <div class="field" style="margin-top:16px"><label>Fijar cuando queden <b id="s-lock-v" class="num" style="font-size:17px;color:var(--frost)">${st.lockAt}</b> s del turno</label>
         <input type="range" min="3" max="25" step="1" value="${st.lockAt}" data-setting-range="lockAt" data-out="s-lock-v"></div>
-      <div class="sep"></div>
-      <label class="switch"><span>Banear solo<br><span class="small muted">El primero de tu lista que siga libre; sin lista, el más fuerte de tu línea</span></span>
+    </div>
+
+    <div class="card">
+      <h3>Banear automáticamente</h3>
+      <label class="switch"><span>Activado<br><span class="small muted">Banea al primero de tu lista que siga libre. Sin lista, al más fuerte de tu línea.</span></span>
         <input type="checkbox" data-setting="autoBan" ${st.autoBan ? 'checked' : ''}></label>
       <div class="pool">${champs(st.banList || [], 'ban-del')}<button class="poolc add" data-act="ban-add"><span class="ph">+</span><span>Agregar</span></button></div>
     </div>`;
@@ -1638,7 +1803,6 @@ const ACTIONS = {
   'cs-hover': (d) => run(() => api('/champselect/hover', { method: 'POST', body: { championId: Number(d.id), type: 'pick' } }), `Mostrando a ${champName(Number(d.id))}`),
   'cs-lock': (d) => run(() => api('/champselect/lock', { method: 'POST', body: { championId: d.id ? Number(d.id) : 0, type: d.type || 'pick' } })),
   swap: (d) => run(() => api('/champselect/swap', { method: 'POST', body: { kind: d.kind, id: Number(d.id), op: d.op } })),
-  'apply-spells': (d) => run(() => api('/champselect/spells', { method: 'POST', body: { spell1Id: Number(d.a), spell2Id: Number(d.b) } }), 'Hechizos cambiados'),
   'apply-runes': (d) => applyRunesUI(d.id, d.role, d.rank, undefined, undefined, d.mode),
   bench: (d) => run(() => api('/champselect/bench', { method: 'POST', body: { championId: Number(d.id) } }), `Tomaste a ${champName(Number(d.id))}`),
   reroll: () => run(() => api('/champselect/reroll', { method: 'POST' })).then(() => { S.aramKey = ''; }),
@@ -1651,54 +1815,77 @@ const ACTIONS = {
   'analysis-reload': () => { S.analysis = null; render(); },
   'replace-page': (d) => { const p = S.pendingRunes; if (p) applyRunesUI(p.championId, p.role, p.rank, d.page, p.page, p.mode); },
   'apply-custom': (d) => {
-    const pg = S.custom[d.id];
-    if (pg) applyRunesUI(d.id, null, null, undefined, { ...pg, name: pg.name.replace(/^LoL Mobile: /, '') });
+    const pg = defaultPageOf(d.id);
+    if (pg) applyRunesUI(d.id, null, null, undefined, { ...pg, name: pageName(pg) });
+  },
+  'page-use': (d) => {
+    const pg = pagesOf(d.champ).find((p) => p.id === d.page);
+    if (pg) applyRunesUI(d.champ, null, null, undefined, { ...pg, name: pageName(pg) });
+  },
+  'page-edit': (d) => {
+    const pg = pagesOf(d.champ).find((p) => p.id === d.page);
+    if (pg) openRuneEditor(d.champ, { page: pg });
+  },
+  'page-new': (d) => {
+    const b = d.base ? (S.champView && S.champView.build) || (S.mine && S.mine.build) : null;
+    openRuneEditor(d.champ, b && b.runes.valid ? { base: b.runes } : {});
+  },
+  'page-import': (d) => openClientPages(Number(d.champ)),
+  'page-from-client': (d) => {
+    const p = (S.clientPages || []).find((x) => String(x.id) === String(d.page));
+    if (p) openRuneEditor(d.champ, { client: p });
   },
   'mine-rank': (d) => { S.mineRank = d.rank; renderDraft(); },
   'rune-edit': (d) => {
     const id = Number(d.id);
+    const saved = defaultPageOf(id);
+    if (saved && d.src !== 'new') return openRuneEditor(id, { page: saved });
     const b = d.src === 'champ' ? S.champView && S.champView.build : S.mine && S.mine.build;
-    openRuneEditor(id, b && b.runes.valid ? b.runes : null);
+    openRuneEditor(id, b && b.runes.valid ? { base: b.runes } : {});
   },
   're-tree': (d) => {
-    const e = S.runeEd;
+    const e = keepEdInputs();
     const id = Number(d.id);
-    e.name = ($('#re-name') || {}).value || e.name;
     if (d.which === 'primary') {
       if (e.primary !== id) {
         e.primary = id;
         e.perks = [];
+        e.info = null;
         if (e.sub === id) { e.sub = S.meta.runes.find((t) => t.id !== id).id; e.sec = []; }
       }
     } else if (e.sub !== id) { e.sub = id; e.sec = []; }
     renderRuneEditor();
   },
-  're-perk': (d) => { const e = S.runeEd; e.name = ($('#re-name') || {}).value || e.name; e.perks[Number(d.row)] = Number(d.id); renderRuneEditor(); },
+  're-perk': (d) => { const e = keepEdInputs(); e.perks[Number(d.row)] = Number(d.id); e.info = Number(d.id); renderRuneEditor(); },
   're-sec': (d) => {
-    const e = S.runeEd;
-    e.name = ($('#re-name') || {}).value || e.name;
+    const e = keepEdInputs();
     const id = Number(d.id);
     const row = Number(d.row);
     const rowOf = (x) => tree(e.sub).slots.findIndex((sl) => sl.some((r) => r.id === x));
     e.sec = e.sec.filter((x) => rowOf(x) !== row);
     e.sec.push(id);
     if (e.sec.length > 2) e.sec.shift();
+    e.info = id;
     renderRuneEditor();
   },
-  're-shard': (d) => { const e = S.runeEd; e.name = ($('#re-name') || {}).value || e.name; e.shards[Number(d.row)] = Number(d.id); renderRuneEditor(); },
+  're-shard': (d) => { const e = keepEdInputs(); e.shards[Number(d.row)] = Number(d.id); renderRuneEditor(); },
   're-save': async () => {
-    const e = S.runeEd;
-    const r = await run(() => api(`/runes/custom/${e.champId}`, { method: 'PUT', body: runeEdPage() }), 'Página guardada');
+    const e = keepEdInputs();
+    const r = await run(() => api(`/runes/custom/${e.champId}`, { method: 'PUT', body: runeEdPage() }), e.pageId ? 'Cambios guardados' : 'Página guardada');
     if (r) { S.custom[e.champId] = r; closeModal(); render(); }
   },
-  're-apply': () => { const e = S.runeEd; applyRunesUI(e.champId, null, null, undefined, runeEdPage()); },
+  're-apply': () => { const e = keepEdInputs(); applyRunesUI(e.champId, null, null, undefined, runeEdPage()); },
   're-delete': async () => {
     const e = S.runeEd;
-    if (await run(() => api(`/runes/custom/${e.champId}`, { method: 'DELETE' }), 'Página borrada')) { delete S.custom[e.champId]; closeModal(); render(); }
+    if (!confirm('¿Borrar esta página? No se puede deshacer.')) return;
+    const r = await run(() => api(`/runes/custom/${e.champId}/${e.pageId}`, { method: 'DELETE' }), 'Página borrada');
+    if (r) { if (r.length) S.custom[e.champId] = r; else delete S.custom[e.champId]; closeModal(); render(); }
   },
+
+  // ---- Hechizos ----
   'spell-pick': (d) => {
     const me = S.live.champSelect && S.live.champSelect.team.find((p) => p.isMe);
-    if (me) openSpellPicker(Number(d.slot), { spell1Id: me.spell1Id, spell2Id: me.spell2Id });
+    if (me) openSpellPicker(Number(d.slot), { spell1Id: me.spell1Id, spell2Id: me.spell2Id }, 'live');
   },
   'spell-set': (d) => {
     const p = S.spellPick;
@@ -1708,12 +1895,31 @@ const ACTIONS = {
     let b = p.cur.spell2Id;
     if (p.slot === 1) { if (id === b) b = a; a = id; } else { if (id === a) a = b; b = id; }
     closeModal();
-    run(() => api('/champselect/spells', { method: 'POST', body: { spell1Id: a, spell2Id: b } }), 'Hechizos cambiados');
+    if (p.target === 'champ') saveChampSpells(p.champId, a, b);
+    else run(() => api('/champselect/spells', { method: 'POST', body: { spell1Id: a, spell2Id: b } }), 'Hechizos cambiados');
   },
   'spell-swap': () => {
     const me = S.live.champSelect && S.live.champSelect.team.find((p) => p.isMe);
     if (me) run(() => api('/champselect/spells', { method: 'POST', body: { spell1Id: me.spell2Id, spell2Id: me.spell1Id } }), 'D y F intercambiados');
   },
+  'apply-spells': (d) => run(() => api('/champselect/spells', { method: 'POST', body: { spell1Id: Number(d.a), spell2Id: Number(d.b), preferFlashKey: true } }), 'Hechizos recomendados puestos'),
+  'cspell-pick': (d) => {
+    const champ = Number(d.champ);
+    const b = S.champView && S.champView.build;
+    const pair = (S.spellsSaved && S.spellsSaved[champ]) || (b && b.spells.length === 2 ? b.spells : [4, 14]);
+    openSpellPicker(Number(d.slot), { spell1Id: pair[0], spell2Id: pair[1] }, 'champ', champ);
+  },
+  'cspell-swap': (d) => {
+    const champ = Number(d.champ);
+    const b = S.champView && S.champView.build;
+    const pair = (S.spellsSaved && S.spellsSaved[champ]) || (b && b.spells.length === 2 ? b.spells : [4, 14]);
+    saveChampSpells(champ, pair[1], pair[0]);
+  },
+  'cspell-clear': async (d) => {
+    const champ = Number(d.champ);
+    if (await run(() => api(`/spells/custom/${champ}`, { method: 'DELETE' }), 'Se usarán los recomendados')) { delete S.spellsSaved[champ]; render(); }
+  },
+  'flash-key': (d) => saveSetting('flashKey', d.key),
   item: (d) => { const it = S.meta.items[d.id]; if (it) toast(it.name); },
   'game-reload': () => { S.game = null; render(); },
   'game-rank': (d) => { S.gameRank = d.rank; S.game = null; render(); },
@@ -1894,6 +2100,7 @@ async function initNative() {
   setTab(S.tab);
   connectWs();
   api('/runes/custom').then((c) => { S.custom = c || {}; render(); }).catch(() => {});
+  api('/spells/custom').then((c) => { S.spellsSaved = c || {}; render(); }).catch(() => {});
   syncBackgroundAlerts();
   if (!NATIVE && 'serviceWorker' in navigator && window.isSecureContext) navigator.serviceWorker.register('sw.js').catch(() => {});
 })();

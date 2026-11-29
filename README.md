@@ -8,8 +8,9 @@ Controla el cliente de League of Legends desde el celular, desde cualquier red:
 - **Picks recomendados** según tu rol, el rival de línea, la sinergia con tus aliados y el balance AD/AP, y **picks malos** para ese draft.
 - **Todos los campeones** con runas, hechizos, objetos y habilidades por rol, con datos de **Maestro+ (top jugadores)**, Esmeralda+, etc.
 - **Poner runas en el cliente** con un toque o automáticamente al fijar campeón.
-- **Editor de runas**: arma tu propia página por campeón; se pone sola al fijarlo.
-- **Hechizos de invocador**: elige D y F, intercambia o usa los recomendados.
+- **Tus páginas de runas**: hasta 6 por campeón (p. ej. contra AD y contra AP), copiar páginas del cliente,
+  editor con la descripción de cada runa; la marcada «Al fijar» se pone sola.
+- **Hechizos de invocador**: elige D y F, intercámbialos, guárdalos por campeón y elige si Destello va en D o F.
 - **Pick y ban automáticos**: el mejor campeón para el draft (de los que tienes o de tu champion pool
   por rol) se muestra al empezar y se fija a los N segundos; banea de tu lista o al más fuerte de tu línea.
 - **Rangos y winrates** de tu equipo en la selección y de los 10 jugadores en partida.

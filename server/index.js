@@ -46,7 +46,9 @@ const DEFAULTS = {
   lockAt: 8, // segundos restantes del turno en los que se fija
   autoBan: false,
   banList: [],
-  customRunes: {}, // { champId: página }
+  customRunes: {}, // { champId: [página, …] } — la marcada "default" se pone al fijar
+  customSpells: {}, // { champId: [D, F] }
+  flashKey: '', // 'D', 'F' o '' (sin preferencia): dónde va Destello al usar hechizos recomendados
   // Vinculación por internet ("relayUrl" fija un servidor propio; si está vacío se busca solo)
   relayUrl: '',
   relayUrlCached: '',
@@ -56,7 +58,7 @@ const DEFAULTS = {
 };
 const SETTING_TYPES = {
   autoAccept: 'boolean', acceptDelay: 'number', autoRunes: 'boolean', autoSpells: 'boolean',
-  rank: 'string', onlyOwned: 'boolean', ntfyTopic: 'string',
+  rank: 'string', onlyOwned: 'boolean', ntfyTopic: 'string', flashKey: 'string',
   autoPick: 'boolean', pickMode: 'string', pool: 'object', lockAt: 'number', autoBan: 'boolean', banList: 'object',
 };
 const champList = (v, max) => (Array.isArray(v) ? [...new Set(v.map(Number).filter((n) => Number.isInteger(n) && n > 0))].slice(0, max) : null);
@@ -71,13 +73,18 @@ function loadConfig() {
   if (!Array.isArray(c.devices)) c.devices = [];
   c.pool = { ...DEFAULTS.pool, ...(c.pool && typeof c.pool === 'object' ? c.pool : {}) };
   if (!c.customRunes || typeof c.customRunes !== 'object') c.customRunes = {};
+  // Versión 1.1 guardaba una sola página por campeón: se convierte en lista.
+  for (const [k, v] of Object.entries(c.customRunes)) {
+    if (v && !Array.isArray(v)) c.customRunes[k] = [{ ...v, id: crypto.randomBytes(4).toString('hex'), default: true }];
+  }
+  if (!c.customSpells || typeof c.customSpells !== 'object') c.customSpells = {};
   saveConfig(c);
   return c;
 }
 function saveConfig(c) { fs.writeFileSync(CONFIG_FILE, JSON.stringify(c, null, 2)); }
 
 const config = loadConfig();
-const PRIVATE_KEYS = ['token', 'agentId', 'agentSecret', 'devices', 'relayUrl', 'relayUrlCached', 'customRunes'];
+const PRIVATE_KEYS = ['token', 'agentId', 'agentSecret', 'devices', 'relayUrl', 'relayUrlCached', 'customRunes', 'customSpells'];
 const publicSettings = () => Object.fromEntries(Object.entries(config).filter(([k]) => !PRIVATE_KEYS.includes(k)));
 
 const validRelay = (u) => typeof u === 'string' && /^https?:\/\/[^\s/]+(\/[^\s]*)?$/i.test(u.trim());
@@ -241,7 +248,7 @@ async function onChampSelect() {
   lastAuto = key;
   if (config.autoRunes) {
     try {
-      const custom = cs.mode === 'sr' && config.customRunes[champ];
+      const custom = cs.mode === 'sr' && defaultPage(champ);
       const r = custom ? await C.applyRunes(lcu, custom) : await applyBuildRunes(champ, role, undefined, undefined, cs.mode);
       notice(`Runas listas: ${r.name}`);
     } catch (e) {
@@ -250,12 +257,33 @@ async function onChampSelect() {
         : `No se pudieron poner las runas: ${e.message}`, true);
     }
   }
-  if (config.autoSpells) {
+  // Hechizos: los que guardaste para ese campeón siempre; si no, los recomendados (si está activado).
+  const saved = cs.mode === 'sr' && config.customSpells[champ];
+  if (saved || config.autoSpells) {
     try {
-      const b = await ugg.build(champ, role, config.rank, cs.mode);
-      if (b.spells && b.spells.length === 2) await C.setSpells(lcu, b.spells[0], b.spells[1]);
+      let pair = saved;
+      if (!pair) {
+        const b = await ugg.build(champ, role, config.rank, cs.mode);
+        if (b.spells && b.spells.length === 2) pair = orderSpells(b.spells[0], b.spells[1]);
+      }
+      if (pair) await C.setSpells(lcu, pair[0], pair[1]);
     } catch { /* los hechizos son opcionales */ }
   }
+}
+
+/** Página de runas propia que se usa al fijar ese campeón. */
+function defaultPage(champ) {
+  const list = config.customRunes[champ];
+  if (!Array.isArray(list) || !list.length) return null;
+  return list.find((p) => p.default) || list[0];
+}
+
+/** Pone Destello en la tecla que prefiera el usuario (D o F). */
+function orderSpells(a, b) {
+  const FLASH = 4;
+  if (config.flashKey === 'D' && b === FLASH) return [b, a];
+  if (config.flashKey === 'F' && a === FLASH) return [b, a];
+  return [a, b];
 }
 
 async function applyBuildRunes(championId, role, replacePageId, rank, mode) {
@@ -564,6 +592,7 @@ app.put('/api/settings', h(async (req) => {
     if (k === 'acceptDelay' && (v < 0 || v > 8)) throw C.fail('El retraso debe estar entre 0 y 8 segundos');
     if (k === 'ntfyTopic' && v && !/^[\w-]{6,64}$/.test(v)) throw C.fail('El tema de ntfy solo admite letras, números, - y _ (6 a 64)');
     if (k === 'pickMode' && !['best', 'pool'].includes(v)) throw C.fail('Modo inválido');
+    if (k === 'flashKey' && !['', 'D', 'F'].includes(v)) throw C.fail('Elige D, F o sin preferencia');
     if (k === 'lockAt' && (v < 3 || v > 25)) throw C.fail('Debe estar entre 3 y 25 segundos');
     if (k === 'banList') { config.banList = champList(v, 10) || []; continue; }
     if (k === 'pool') {
@@ -597,7 +626,12 @@ app.post('/api/champselect/lock', h(async (req) => {
   await C.lock(lcu, req.body.championId ? champId(req.body.championId) : 0, req.body.type === 'ban' ? 'ban' : 'pick');
 }));
 app.post('/api/champselect/spells', h(async (req) => {
-  needClient(); await C.setSpells(lcu, Number(req.body.spell1Id), Number(req.body.spell2Id));
+  needClient();
+  if (!live.champSelect) throw C.fail('Los hechizos se cambian durante la selección de campeones', 409);
+  let pair = [Number(req.body.spell1Id), Number(req.body.spell2Id)];
+  if (req.body.preferFlashKey) pair = orderSpells(pair[0], pair[1]);
+  await C.setSpells(lcu, pair[0], pair[1]);
+  return { spell1Id: pair[0], spell2Id: pair[1] };
 }));
 app.post('/api/champselect/swap', h(async (req) => {
   needClient(); await C.swap(lcu, req.body.kind, req.body.id, req.body.op);
@@ -632,15 +666,62 @@ app.post('/api/runes/apply', h(async (req) => {
 }));
 
 // Páginas de runas propias por campeón (se usan en vez de las de u.gg al fijar).
+// Cada campeón puede tener hasta 6 páginas (p. ej. "contra AD", "contra AP"); una es la predeterminada.
 app.get('/api/runes/custom', h(async () => config.customRunes));
 app.put('/api/runes/custom/:id', h(async (req) => {
   const id = champId(req.params.id);
-  config.customRunes[id] = C.validatePage(req.body, await dd.runes(), ugg.SHARD_ROWS);
+  const page = C.validatePage(req.body, await dd.runes(), ugg.SHARD_ROWS);
+  const list = config.customRunes[id] || [];
+  const pageId = /^[a-f0-9]{8}$/.test(String(req.body.pageId || '')) ? req.body.pageId : null;
+  const old = pageId && list.find((p) => p.id === pageId);
+  if (old) Object.assign(old, page);
+  else {
+    if (list.length >= 6) throw C.fail('Máximo 6 páginas por campeón: borra una para crear otra');
+    list.push({ ...page, id: crypto.randomBytes(4).toString('hex'), default: !list.length });
+  }
+  if (req.body.makeDefault) list.forEach((p) => { p.default = p === (old || list[list.length - 1]); });
+  config.customRunes[id] = list;
   saveConfig(config);
-  return config.customRunes[id];
+  return list;
 }));
-app.delete('/api/runes/custom/:id', h(async (req) => {
-  delete config.customRunes[champId(req.params.id)];
+app.post('/api/runes/custom/:id/:pageId/default', h(async (req) => {
+  const list = config.customRunes[champId(req.params.id)] || [];
+  if (!list.some((p) => p.id === req.params.pageId)) throw C.fail('Esa página ya no existe', 404);
+  list.forEach((p) => { p.default = p.id === req.params.pageId; });
+  saveConfig(config);
+  return list;
+}));
+app.delete('/api/runes/custom/:id/:pageId', h(async (req) => {
+  const id = champId(req.params.id);
+  const list = (config.customRunes[id] || []).filter((p) => p.id !== req.params.pageId);
+  if (list.length && !list.some((p) => p.default)) list[0].default = true;
+  if (list.length) config.customRunes[id] = list; else delete config.customRunes[id];
+  saveConfig(config);
+  return list;
+}));
+
+// Páginas que ya tienes en el cliente, para copiarlas a un campeón.
+app.get('/api/runes/client', h(async () => {
+  needClient();
+  const pages = await lcu.get('/lol-perks/v1/pages');
+  return (pages || []).filter((p) => p.isValid !== false && Array.isArray(p.selectedPerkIds) && p.selectedPerkIds.length === 9)
+    .map((p) => ({ id: p.id, name: p.name, primaryStyleId: p.primaryStyleId, subStyleId: p.subStyleId, selectedPerkIds: p.selectedPerkIds, current: !!p.current }));
+}));
+
+// Hechizos guardados por campeón.
+app.get('/api/spells/custom', h(async () => config.customSpells));
+app.put('/api/spells/custom/:id', h(async (req) => {
+  const id = champId(req.params.id);
+  const spells = await dd.spells();
+  const a = Number(req.body.spell1Id);
+  const b = Number(req.body.spell2Id);
+  if (!spells[a] || !spells[b] || a === b) throw C.fail('Elige dos hechizos distintos');
+  config.customSpells[id] = [a, b];
+  saveConfig(config);
+  return config.customSpells[id];
+}));
+app.delete('/api/spells/custom/:id', h(async (req) => {
+  delete config.customSpells[champId(req.params.id)];
   saveConfig(config);
 }));
 
